@@ -129,7 +129,7 @@ function modelTests(){
             '<button class="flat" data-job="'+j.id+'">查看测试记录</button>':'<p class="copy">尚未测试</p>')+
             '<button class="flat" data-rename="'+esc(m.id)+'">编辑成员</button></section>';
     }).join('');
-    return pageHead('模型测试','发送一次简短的真实请求，检查当前配置能否收到模型回复。测试计入用量。')+
+    return pageHead('模型测试','发送一次简短的真实请求，检查当前配置能否收到模型回复。测试计入用量。')+roomTabs(false)+
         (db.state.mode!=='ready'?'<div class="panel"><p>调度器已暂停或停止，测试将等待恢复。</p>'+btn('resume','outline','启动 / 恢复')+'</div>':'')+
         '<div class="pagegrid">'+cards+'</div>';
 }
@@ -158,4 +158,100 @@ async function saveConfig(){
     const data={research_scope:$('cfg-scope').value||null,allow_cycle_edits:$('cfg-cycle-edit').checked};
     for(const [k,,type] of configFields){const val=$('cfg-'+k).value.trim();data[k]=type==='number'?(val===''?null:Number(val)):val;}
     await request('settings',data);dismiss();notify('项目配置已生效');
+}
+
+let roomData=null,roomViewKey='',roomTeamKey='',roomRequest=null,roomLimit=60,roomDraft='',roomTarget='*';
+let roomError='';
+const roomKinds={user:'话题',reply:'成员发言',snapshot:'任务快照',report:'统筹汇报',error:'未完成'};
+
+function roomTabs(active){
+    return '<div class="room-tabs" aria-label="模型测试视图">'+
+        '<button data-page="tests" '+(!active?'aria-current="page"':'')+'>'+ico('run')+'测试响应</button>'+
+        '<button data-page="room" '+(active?'aria-current="page"':'')+'>'+ico('team')+'共有会话</button></div>';
+}
+function roomPage(){
+    roomTeamKey='';
+    return pageHead('共有会话','在同一处讨论项目，跟进成员任务和命令行进度。')+roomTabs(true)+
+      '<div id="room-pane" class="room-layout"><section class="panel room-thread">'+
+      head('team','会话记录','<span id="room-count" class="meta"></span>')+
+      '<div class="error" id="room-error" role="status"></div><div id="room-feed" role="log" aria-live="off"></div>'+
+      '<div id="room-pending" role="status" class="meta"></div>'+
+      '<form id="room-compose"><label for="room-message">发起讨论</label>'+
+      '<textarea id="room-message" rows="3" maxlength="2000" required placeholder="例如：小羽的接口检查完成了吗？请阿澈补充测试进度。">'+esc(roomDraft)+'</textarea>'+
+      '<div class="room-sendrow"><label>发给 <select id="room-target"></select></label>'+
+      '<button type="submit" class="primary">'+ico('send')+'发送</button></div></form></section>'+
+      '<aside class="panel room-report">'+head('clock','进度汇报')+
+      '<div id="room-timing" class="room-timing"></div><div class="actions">'+
+      '<button class="outline" data-room-settings>汇报设置</button><button class="outline" data-room-report>立即汇报</button></div>'+
+      '<p class="copy">开启后由本机服务定时记录。时段内有任务活动时，统筹会结合任务状态和最近的 CLI 输出发言。</p>'+
+      '<h3 class="room-members-title">会话成员</h3><div id="room-members"></div></aside></div>';
+}
+function paintRoom(){
+    if(page!=='room'||!$('room-pane')||!db)return;
+    const team=orderedTeam(db.state.team),teamKey=JSON.stringify(team);
+    if(teamKey!==roomTeamKey){
+        roomTeamKey=teamKey;
+        const target=$('room-target');
+        target.innerHTML='<option value="*">全体成员 · 依次讨论</option>'+team.map(m=>'<option value="'+esc(m.id)+'">'+esc(mention(m.name))+'</option>').join('');
+        target.value=team.some(m=>m.id===roomTarget)?roomTarget:'*';roomTarget=target.value;
+        $('room-members').innerHTML=team.map(m=>'<div class="room-member"><b>'+esc(mention(m.name))+'</b><small>'+esc(m.id==='lead-1'?'统筹 · '+label[m.engine]:label[m.engine])+'</small></div>').join('');
+    }
+    $('room-error').textContent=roomError||roomData?.error||'';
+    const failed=!roomData||!!roomError;
+    $('room-compose').querySelector('button').disabled=failed||sending;
+    for(const el of document.querySelectorAll('[data-room-settings],[data-room-report]'))el.disabled=failed;
+    if(!roomData){
+        $('room-feed').innerHTML='<p class="empty">'+(roomError?'会话服务暂不可用':'正在读取会话…')+'</p>';return;
+    }
+    const key=JSON.stringify([roomData,roomLimit,teamKey,db.state.mode,roomData.pending.map(t=>db.state.jobs.find(j=>j.id===t.job)?.status)]);
+    if(roomViewKey===key)return;roomViewKey=key;
+    const items=roomData.items,feed=$('room-feed'),oldHeight=feed.scrollHeight,oldTop=feed.scrollTop;
+    const atEnd=!feed.dataset.loaded || oldHeight-oldTop-feed.clientHeight<45;
+    const expanded=Number(feed.dataset.limit||0)>0&&roomLimit>Number(feed.dataset.limit);
+    const kind=item=>roomKinds[item.kind]||'会话';
+    const total=roomData.total??items.length;
+    const visible=items.slice(-roomLimit);
+    $('room-count').textContent=total+' 条记录';
+    feed.innerHTML=(total>roomLimit?'<button class="flat room-older" data-room-older>查看更早记录</button>':'')+
+        (visible.length?visible.map(item=>'<article class="room-item '+(item.kind==='user'?'room-user':item.kind==='report'?'room-lead':item.kind==='snapshot'?'room-snapshot':'')+'">'+
+        '<div class="room-byline"><strong>'+esc(item.author)+'</strong><span>'+esc(kind(item)+(item.audience?' · '+item.audience:''))+'</span><time>'+esc(dateTime(item.time))+'</time></div>'+
+        '<div class="room-text">'+(item.kind==='snapshot'?esc(item.text).replace(/^#(\d+)(?= )/gm,'<button class="room-job" data-job="$1">#$1</button>'):esc(item.text))+'</div>'+
+        (item.job?'<button class="flat" data-job="'+Number(item.job)+'">查看任务 #'+Number(item.job)+'</button>':'')+'</article>').join(''):
+        '<div class="room-empty">'+ico('team')+'<strong>还没有会话记录</strong><p>发起一个话题，或点「立即汇报」查看当前进度。</p></div>');
+    feed.scrollTop=expanded?oldTop+feed.scrollHeight-oldHeight:atEnd?feed.scrollHeight:oldTop;
+    feed.dataset.loaded='yes';feed.dataset.limit=String(roomLimit);
+    const next=roomData.pending[0],job=next&&db.state.jobs.find(j=>j.id===next.job);
+    $('room-pending').textContent=next?(db.state.mode!=='ready'?'调度已暂停 · ':'')+
+        (getMember(next.member)?mention(getMember(next.member).name):'成员')+' · '+(label[job?.status]||'等待发言')+
+        (roomData.pending.length>1?' · 后续 '+(roomData.pending.length-1)+' 项':''):'';
+    $('room-timing').innerHTML='<strong>'+(roomData.enabled?'每 '+Number(roomData.minutes)+' 分钟':'手动汇报')+'</strong><small>'+
+        (roomData.enabled?'下次汇报 '+esc(dateTime(roomData.next)):'定时汇报已关闭')+'</small>';
+}
+async function refreshRoom(){
+    if(page!=='room')return;
+    if(roomRequest)return roomRequest;
+    roomRequest=(async()=>{
+        try{const updated=await request('room?limit='+roomLimit+'&revision='+encodeURIComponent(roomData?.token||''));if(updated)roomData=updated;roomError='';}
+        catch(e){roomError='读取会话失败。'+e.message;}
+        paintRoom();
+    })().finally(()=>{roomRequest=null;});
+    return roomRequest;
+}
+const roomRetries=new Map();
+async function roomCommand(action,body){
+    const key=action+' '+JSON.stringify(body);
+    let id=roomRetries.get(key);
+    if(!id){id=crypto.randomUUID();roomRetries.set(key,id);}
+    await request('room/'+action,{...body,requestId:id});
+    roomRetries.delete(key);
+    if(roomRequest)await roomRequest;
+    await refreshRoom();
+}
+function roomSettings(){
+    if(!roomData)return;
+    modal('汇报设置','<form class="inputs" id="room-schedule">'+
+        '<label class="check"><input type="checkbox" id="room-enabled" '+(roomData.enabled?'checked':'')+'>开启定时汇报</label>'+
+        inputField('room-minutes','汇报间隔（分钟）',roomData.minutes,'type="number" min="1" max="1440" step="1" required')+
+        '<p class="copy">本机服务运行期间，关闭网页也会继续汇报。成员发言计入现有模型用量。</p>'+
+        '<div class="error" id="dlg-error" role="alert"></div><div class="modal-actions"><button class="primary" type="submit">保存设置</button></div></form>');
 }

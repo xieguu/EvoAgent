@@ -14,7 +14,8 @@ const getMember=id=>db.state.team.find(m=>m.id===id);
 const stageOf=m=>(m.id==='lead-1'||m.member_id==='lead-1')?'统筹':'顺序 '+(m.stage??1);
 const memberInfo=m=>stageOf(m)+' · '+(m.position||'项目成员');
 const orderedTeam=team=>[...team].sort((a,b)=>(a.id==='lead-1'?0:a.stage??1)-(b.id==='lead-1'?0:b.stage??1));
-let db=demo?readDemo():null,page=pages.some(p=>p[0]===location.hash.slice(1))?location.hash.slice(1):'overview';
+const validPage=key=>key==='room'||pages.some(p=>p[0]===key);
+let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'overview';
 let tab='core',query='',logq='',span=7,draft='',edit=false,toastTimer,refreshing=false,jobOpen=null,lastRender='';
 function notify(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
 async function request(route,p){
@@ -28,13 +29,14 @@ async function refresh(force=false){
     try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated)db=updated;}const key=JSON.stringify(db)+quietNow();
         if(force||key!==lastRender){lastRender=key;render();}
         $('badge').textContent=demo?'交互演示':'本机已连接';
+        if(page==='room')await refreshRoom();
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
     }catch(e){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}
     finally{refreshing=false}
 }
 function nav(){
-    $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+(page===key?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
-    $('page-name').textContent=pages.find(p=>p[0]===page)[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=demo?'交互演示':'本机已连接';
+    $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+((page===key || (page==='room'&&key==='tests'))?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
+    $('page-name').textContent=pages.find(p=>p[0]===(page==='room'?'tests':page))[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=demo?'交互演示':'本机已连接';
 }
 function pageHead(title,sub){return '<div class="pagehead"><h1>'+title+'</h1><p>'+sub+'</p></div>'}
 function head(icon,title,extra=''){return '<div class="panelhead"><h2 class="sectiontitle">'+ico(icon)+title+'</h2>'+extra+'</div>'}
@@ -89,13 +91,18 @@ function settingRow(k,v){return '<div class="setting"><strong>'+esc(k)+'</strong
 function costPage(){const s=db.state;return pageHead('成本统计','仅汇总接口实际报告的用量。缺失的费用显示为待报告。')+'<div class="pagegrid"><div class="wide">'+metrics()+'</div>'+chart()+'<section class="panel">'+head('team','成员用量')+s.team.map(m=>{const t=totals(s.jobs.filter(j=>j.member_id===m.id));return settingRow(m.name,(t.reported?fmt(t.input+t.output)+' Token':'用量待报告')+' · '+(t.known?'$'+t.dollars.toFixed(4):'费用待报告'))}).join('')+'<p class="copy">缓存与推理分项在各任务详情中显示。</p></section></div>'}
 function render(){
     if(!db)return;const active=document.activeElement;const focusId=active?.id;const sel=(active?.tagName==='INPUT')?[active.selectionStart,active.selectionEnd]:null;
-    nav();$('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,tests:modelTests,forum:forumPage})[page]();
+    nav();
+    if(page==='room'){
+        if(!$('room-pane')){$('main').innerHTML=roomPage();roomViewKey='';}
+        paintRoom();return;
+    }
+    $('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,tests:modelTests,forum:forumPage})[page]();
     if(focusId&&$(focusId)&&!$('dialog').open){const el=$(focusId);el.focus({preventScroll:true});if(sel&&el.type==='text')el.setSelectionRange(sel[0],sel[1]);}
 }
-function navigate(key){if(!pages.some(p=>p[0]===key))return;page=key;history.replaceState(null,'','#'+key);render();window.scrollTo(0,0)}
+function navigate(key){if(!validPage(key))return;if(key==='room'&&location.port==='47831'){location.assign('http://127.0.0.1:47832/#room');return;}page=key;history.replaceState(null,'','#'+key);render();if(key==='room')refreshRoom();window.scrollTo(0,0)}
 function modal(title,html){$('dlgtitle').textContent=title;$('dlgbody').innerHTML=html;if(!$('dialog').open)$('dialog').showModal();}
 function dismiss(){$('dialog').close();jobOpen=null;}
-function formError(e){const x=$('dlg-error');if(x)x.textContent=e.message;else notify(e.message)}
+function formError(e){const x=$('dialog').open&&$('dlg-error');if(x)x.textContent=e.message;else notify(e.message)}
 function participant(id){
     const m=getMember(id);if(!m)return;
     const jobs=db.state.jobs.filter(j=>j.member_id===id);
@@ -119,6 +126,9 @@ document.addEventListener('click',async ev=>{
     try{
         if(b.hasAttribute('data-forum-status')){await loadForumAccount(true);return}
         if(b.hasAttribute('data-join-forum')){joinForumDialog();return}
+        if(b.hasAttribute('data-room-settings')){roomSettings();return}
+        if(b.hasAttribute('data-room-report')){b.disabled=true;try{await roomCommand('report',{});notify('进度快照已发布');}finally{b.disabled=false}return}
+        if(b.hasAttribute('data-room-older')){roomLimit+=60;await refreshRoom();return}
         if(b.hasAttribute('data-config')){configDialog();return}
         if(b.hasAttribute('data-import-command')){importCommand();return}
         if(b.dataset.probe){b.disabled=true;try{await startProbe(b.dataset.probe)}finally{b.disabled=false}return}
@@ -143,8 +153,9 @@ document.addEventListener('click',async ev=>{
         }
     }catch(e){notify(e.message)}
 });
-document.addEventListener('input',e=>{switch(e.target.id){case'forum-term':forumDraft=e.target.value;break;case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
+document.addEventListener('input',e=>{switch(e.target.id){case'room-message':roomDraft=e.target.value;break;case'forum-term':forumDraft=e.target.value;break;case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
 document.addEventListener('change',async e=>{
+    if(e.target.id==='room-target'){roomTarget=e.target.value;return;}
     if(e.target.id==='member-engine'){methodFields();return;}
     if(e.target.id==='call-protocol'){normalizeAddress(false);return;}
     if(e.target.id==='call-endpoint'){normalizeAddress(true);return;}
@@ -159,6 +170,15 @@ let sending=false;
 document.addEventListener('submit',async e=>{
     e.preventDefault();if(sending)return;sending=true;
     try{
+        if(e.target.id==='room-compose'){
+            const input=$('room-message'),text=input.value.trim();if(!text)throw Error('请输入要讨论的消息');
+            const button=e.target.querySelector('button[type=submit]');button.disabled=true;
+            try{await roomCommand('message',{text,target:$('room-target').value});if(input.value.trim()===text)input.value='';roomDraft=input.value;notify('消息已发布');}finally{button.disabled=false}return;
+        }
+        if(e.target.id==='room-schedule'){
+            await roomCommand('settings',{enabled:$('room-enabled').checked,minutes:Number($('room-minutes').value)});
+            dismiss();notify('汇报设置已保存');return;
+        }
         if(e.target.id==='forum-search'){await loadForumPosts($('forum-term').value);return;}
         if(e.target.id==='forum-registration'){
             const submit=e.target.querySelector('button[type=submit],button.primary');submit.disabled=true;
@@ -184,7 +204,8 @@ document.addEventListener('submit',async e=>{
     }catch(err){formError(err)}finally{sending=false}
 });
 $('close').innerHTML=ico('close');$('dialog').addEventListener('close',()=>{jobOpen=null});document.querySelector('[data-icon="grid"]').innerHTML=ico('grid');
-window.addEventListener('hashchange',()=>{const p=location.hash.slice(1);if(pages.some(x=>x[0]===p)&&page!==p)navigate(p)});
+window.addEventListener('hashchange',()=>{const p=location.hash.slice(1);if(validPage(p)&&page!==p)navigate(p)});
+if(page==='room'&&location.port==='47831')location.replace('http://127.0.0.1:47832/#room');
 refresh(true);setInterval(()=>{if(demo)demoTick();refresh();},1200);
 
 document.addEventListener('input',e=>{if(e.target.id==='call-endpoint')showEndpoint();});
