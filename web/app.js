@@ -1,5 +1,5 @@
 const demo=document.body.dataset.preview==='yes';
-const pages=[['overview','项目总览','grid'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['settings','系统设置','settings']];
+const pages=[['overview','项目总览','grid'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['settings','系统设置','settings']];
 const label={Lead:'统筹 API',Codex:'Codex CLI',Claude:'Claude CLI',ready:'就绪',paused:'已暂停',pausing:'暂停中',stopped:'已停止',queued:'待执行',running:'执行中',done:'已完成',failed:'失败',cancelled:'已终止',interrupted:'已中断',superseded:'已重试',iteration:'项目迭代',research:'信息更新',core:'核心记忆',exploration:'探索记忆'};
 const memNames={core:'核心记忆',iteration:'迭代记忆',exploration:'探索记忆'};
 const actLabels={resume:'启动 / 恢复',pause:'暂停派单',stop:'停止运行',research:'手动信息更新',iteration:'手动项目迭代',end_cycle:'结束当前周期',auto_on:'开启自动循环',auto_off:'关闭自动循环',retry:'重试'};
@@ -22,7 +22,7 @@ async function request(route,p){
 }
 async function refresh(force=false){
     if(refreshing && !force)return;refreshing=true;
-    try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated)db=updated;}const key=JSON.stringify(db);
+    try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated)db=updated;}const key=JSON.stringify(db)+quietNow();
         if(force||key!==lastRender){lastRender=key;render();}
         $('badge').textContent=demo?'交互演示':'本机已连接';
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
@@ -57,7 +57,7 @@ function chart(){
     return '<section class="panel chart">'+head('cost','Token 消耗趋势','<select id="chart-span" aria-label="趋势时间范围"><option value="7" '+(span===7?'selected':'')+'>7 天</option><option value="30" '+(span===30?'selected':'')+'>30 天</option></select>')+'<div class="legend"><span><i style="background:#64b7ff"></i>输入</span><span><i style="background:#bf91ff"></i>输出</span></div><div class="plot">'+plot+'</div></section>';
 }
 function cyclePanel(){
-    const s=db.state,c=current(s),research=c?.phase==='research';const stages=research?['延续探索主题','检索 GitHub 来源','整理研究线索','保存探索记忆']:['读取项目记忆','统筹制定计划','成员执行任务','复核与归档'];
+    const s=db.state,c=current(s),research=c?.phase==='research';const stages=research?['延续探索主题','检索信息来源','整理研究线索','保存探索记忆']:['读取项目记忆','统筹制定计划','成员执行任务','复核与归档'];
     const active=c?({plan:research?1:1,work:2,review:3}[c.step]??0):-1;
     return '<section class="panel run">'+head('run','运行状态','<span class="pill">'+(c?label[c.phase]:'待启动')+'</span>')+'<div class="runbody"><div class="ring" style="--pct:'+((active+1)*25||2)+'%"><div class="ringcore">'+ico(research?'compass':'rocket')+'<b>'+(s.mode!=='ready'?label[s.mode]:c?(research?'探索中':'迭代中'):'已就绪')+'</b><small>'+(c?'周期 #'+c.id:'等待任务')+'</small></div></div><ol class="timeline">'+stages.map((v,i)=>'<li class="'+(i<active?'done':i===active?'active':'')+'"><span>'+v+'</span><em>'+(i<active?'完成':i===active?(s.mode==='ready'?'当前':'已挂起'):'待处理')+'</em></li>').join('')+'</ol></div><div class="runfoot"><p>双周期调度 · '+(s.auto?'自动循环':'手动控制')+'</p>'+go('control','管理运行')+'</div></section>';
 }
@@ -74,7 +74,7 @@ function logsMini(){return '<section class="panel">'+head('logs','最近日志',
 function controlsCard(){const s=db.state;return '<section class="panel">'+head('control','控制中心')+'<div class="controlstack">'+(s.mode==='ready'?btn('pause','primary','暂停派单'):btn('resume','primary','恢复派单'))+btn('stop','stop','停止运行')+go('settings','系统设置')+'<button class="flat" data-export>导出记录</button></div></section>'}
 function overview(){return '<section class="projecthead"><div class="landscape" role="img" aria-label="项目封面"></div><div><h1>'+esc(db.project)+'</h1><p>'+esc(demo?'校园订单与配送协作服务':db.root)+'</p></div>'+indicator()+'</section><div class="overview">'+cyclePanel()+'<div class="stats">'+metrics()+chart()+'</div>'+teamPanel()+composer()+'<div class="lower">'+memCard()+logsMini()+controlsCard()+'</div></div>'}
 function jobList(jobs){return jobs.length?'<div class="joblist">'+jobs.slice().reverse().map(j=>'<button class="listitem" data-job="'+j.id+'"><span><b>'+esc(mention(j.addressed_as))+' · '+esc(j.prompt.slice(0,68))+'</b><small>#'+j.id+' · '+esc(label[j.actor])+' · '+dateTime(j.created)+'</small></span><span class="statusword '+esc(j.status)+'">'+esc(label[j.status]||j.status)+'</span></button>').join('')+'</div>':'<p class="empty">暂无任务。通过 @成员名称 投递第一条消息。</p>'}
-function controlPage(){const s=db.state,c=current(s);return pageHead('运行控制','向成员投递消息，查看队列和周期进度。')+'<div class="pagegrid">'+composer()+'<section class="panel">'+head('control','调度器',indicator())+'<div class="actions">'+btn('resume','primary','启动 / 恢复')+btn('pause')+btn('stop','stop')+'</div><p class="copy">暂停会等待当前任务收尾。停止会请求终止执行中的任务，保留待执行队列。</p></section><section class="panel">'+head('cycle','双周期调度','<span class="pill">'+(s.auto?'自动循环':'手动模式')+'</span>')+'<div class="actions">'+btn(s.auto?'auto_off':'auto_on','outline')+(c?btn('end_cycle','outline'):btn('iteration')+btn('research'))+'</div><p class="copy">'+(c?'当前 · '+label[c.phase]+' #'+c.id:'下一阶段 · '+label[s.next_phase])+'</p></section><section class="panel wide">'+head('logs','任务队列')+jobList(s.jobs)+'</section></div>'}
+function controlPage(){const s=db.state,c=current(s);return pageHead('运行控制','向成员投递消息，查看队列和周期进度。')+'<div class="pagegrid">'+composer()+'<section class="panel">'+head('control','调度器',indicator())+'<div class="actions">'+btn('resume','primary','启动 / 恢复')+btn('pause')+btn('stop','stop')+'</div><p class="copy">暂停会等待当前任务收尾。停止会请求终止执行中的任务，保留待执行队列。</p></section><section class="panel">'+head('cycle','双周期调度','<span class="pill">'+(s.auto?'自动循环':'手动模式')+'</span>')+'<div class="actions">'+btn(s.auto?'auto_off':'auto_on','outline')+(c?btn('end_cycle','outline'):btn('iteration')+btn('research'))+'</div><p class="copy">'+(c?'当前 · '+label[c.phase]+' #'+c.id:'下一阶段 · '+label[s.next_phase])+'</p>'+scheduleRow()+'</section><section class="panel wide">'+head('logs','任务队列')+jobList(s.jobs)+'</section></div>'}
 function records(){
     const rows=db.state.memories.filter(m=>m.kind===tab&&[m.text,m.source,''+m.id].join(' ').toLowerCase().includes(query.toLowerCase())).reverse();
     return rows.length?rows.map(m=>'<article class="entry"><div class="metarow">#'+m.id+' · '+dateTime(m.time)+' · '+esc(m.source)+(m.cycle?' · 周期 #'+m.cycle:'')+'</div><h3>'+esc(m.verification)+'</h3><p>'+esc(m.text)+'</p></article>').join(''):'<div class="empty">没有匹配的记忆记录。</div>';
@@ -84,10 +84,10 @@ function logRecords(){const rows=db.state.events.filter(([t,s])=>(dateTime(t)+s)
 function logsPage(){return pageHead('运行日志','按时间查找操作与调度记录。任务详情包含 CLI 输出。')+'<section class="panel">'+head('logs','事件记录','<button class="outline" data-export>导出记录</button>')+'<div class="tools"><input class="search" id="log-query" aria-label="筛选日志" placeholder="搜索事件或日期" value="'+esc(logq)+'"></div><div id="log-records">'+logRecords()+'</div></section>'}
 function settingRow(k,v){return '<div class="setting"><strong>'+esc(k)+'</strong><small>'+esc(v)+'</small></div>'}
 function costPage(){const s=db.state;return pageHead('成本统计','仅汇总接口实际报告的用量。缺失的费用显示为待报告。')+'<div class="pagegrid"><div class="wide">'+metrics()+'</div>'+chart()+'<section class="panel">'+head('team','成员用量')+s.team.map(m=>{const t=totals(s.jobs.filter(j=>j.member_id===m.id));return settingRow(m.name,(t.reported?fmt(t.input+t.output)+' Token':'用量待报告')+' · '+(t.known?'$'+t.dollars.toFixed(4):'费用待报告'))}).join('')+'<p class="copy">缓存与推理分项在各任务详情中显示。</p></section></div>'}
-function settingsPage(){const s=db.state,c=db.settings;return pageHead('系统设置','成员通过自定义名称接收消息，执行器负责实际运行。')+'<div class="pagegrid"><section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+s.team.map(m=>'<div class="setting"><div><strong>'+esc(mention(m.name))+'</strong><div class="meta">'+label[m.engine]+' · '+esc(m.id)+'</div></div><button class="outline" data-rename="'+esc(m.id)+'">修改名称</button></div>').join('')+'</section><section class="panel">'+head('settings','本机配置')+settingRow('固定目录',db.root)+settingRow('统筹模型',c.model||'待设置')+settingRow('API 端点',c.endpoint||'待设置')+settingRow('Codex CLI',c.codex?'已识别':'待设置')+settingRow('Claude CLI',c.claude?'已识别':'待设置')+'<p class="copy">'+(demo?'离线预览模拟成员执行。':'编辑 config.json 并重启可更换接口、模型和 CLI 路径。')+'</p></section><section class="panel">'+head('cycle','自动运行配置')+settingRow('迭代后等待',c.iteration_interval_secs!=null?c.iteration_interval_secs+' 秒':'待确认')+settingRow('探索后等待',c.research_interval_secs!=null?c.research_interval_secs+' 秒':'待确认')+settingRow('探索范围',({project:'项目主题',open:'开放主题'})[c.research_scope]||'待确认')+settingRow('每周期 / 每日派单上限',(c.cycle_cap??'待确认')+' / '+(c.day_cap??'待确认'))+settingRow('每日已报告费用阈值',c.daily_reported_usd_limit?'$'+c.daily_reported_usd_limit:'未设置')+settingRow('周期内工作树写入',c.cycle_edits?'开启':'关闭')+settingRow('单任务超时',c.timeout+' 秒')+'</section></div>'}
+function settingsPage(){const s=db.state,c=db.settings;return pageHead('系统设置','成员通过自定义名称接收消息，执行器负责实际运行。')+'<div class="pagegrid"><section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+s.team.map(m=>'<div class="setting"><div><strong>'+esc(mention(m.name))+'</strong><div class="meta">'+label[m.engine]+' · '+esc(m.id)+'</div></div><button class="outline" data-rename="'+esc(m.id)+'">修改名称</button></div>').join('')+'</section><section class="panel">'+head('settings','本机配置')+settingRow('固定目录',db.root)+settingRow('统筹模型',c.model||'待设置')+settingRow('API 端点',c.endpoint||'待设置')+settingRow('Codex CLI',c.codex?'已识别':'待设置')+settingRow('Claude CLI',c.claude?'已识别':'待设置')+'<p class="copy">'+(demo?'离线预览模拟成员执行。':'编辑 config.json 并重启可更换接口、模型和 CLI 路径。')+'</p></section><section class="panel">'+head('cycle','自动运行配置')+scheduleRow()+settingRow('迭代后等待',c.iteration_interval_secs!=null?c.iteration_interval_secs+' 秒':'待确认')+settingRow('探索后等待',c.research_interval_secs!=null?c.research_interval_secs+' 秒':'待确认')+settingRow('探索范围',({project:'项目主题',open:'开放主题'})[c.research_scope]||'待确认')+settingRow('每周期 / 每日派单上限',(c.cycle_cap??'待确认')+' / '+(c.day_cap??'待确认'))+settingRow('每日已报告费用阈值',c.daily_reported_usd_limit?'$'+c.daily_reported_usd_limit:'未设置')+settingRow('周期内工作树写入',c.cycle_edits?'开启':'关闭')+settingRow('单任务超时',c.timeout+' 秒')+'</section></div>'}
 function render(){
     if(!db)return;const active=document.activeElement;const focusId=active?.id;const sel=(active?.tagName==='INPUT')?[active.selectionStart,active.selectionEnd]:null;
-    nav();$('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage})[page]();
+    nav();$('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,forum:forumPage})[page]();
     if(focusId&&$(focusId)&&!$('dialog').open){const el=$(focusId);el.focus({preventScroll:true});if(sel&&el.type==='text')el.setSelectionRange(sel[0],sel[1]);}
 }
 function navigate(key){if(!pages.some(p=>p[0]===key))return;page=key;history.replaceState(null,'','#'+key);render();window.scrollTo(0,0)}
@@ -116,6 +116,10 @@ function exportData(){const blob=new Blob([JSON.stringify(db,null,2)],{type:'app
 document.addEventListener('click',async ev=>{
     const b=ev.target.closest('button');if(!b)return;
     try{
+        if(b.hasAttribute('data-forum-status')){await loadForumAccount(true);return}
+        if(b.hasAttribute('data-join-forum')){joinForumDialog();return}
+        if(b.hasAttribute('data-hours')){hoursDialog();return}
+        if(b.hasAttribute('data-hours-off')){await request('schedule',{hours:null});dismiss();await refresh(true);return}
         if(b.id==='close'){dismiss();return}
         if(b.dataset.page){navigate(b.dataset.page);return}
         if(b.dataset.tab){tab=b.dataset.tab;render();return}
@@ -135,12 +139,32 @@ document.addEventListener('click',async ev=>{
         }
     }catch(e){notify(e.message)}
 });
-document.addEventListener('input',e=>{switch(e.target.id){case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
-document.addEventListener('change',e=>{if(e.target.id==='chart-span'){span=Number(e.target.value);render();}if(e.target.id==='edit-mode')edit=e.target.checked;});
+document.addEventListener('input',e=>{switch(e.target.id){case'forum-term':forumDraft=e.target.value;break;case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
+document.addEventListener('change',async e=>{
+    if(e.target.id==='forum-research'){
+        e.target.disabled=true;
+        try{await request('moltbook/research',{enabled:e.target.checked});await refresh(true);}
+        catch(err){notify(err.message);render();}
+        return;
+    }
+    if(e.target.id==='chart-span'){span=Number(e.target.value);render();}if(e.target.id==='edit-mode')edit=e.target.checked;});
 let sending=false;
 document.addEventListener('submit',async e=>{
     e.preventDefault();if(sending)return;sending=true;
     try{
+        if(e.target.id==='forum-search'){await loadForumPosts($('forum-term').value);return;}
+        if(e.target.id==='forum-registration'){
+            const submit=e.target.querySelector('button[type=submit],button.primary');submit.disabled=true;
+            try{
+                forumAccount=await request('moltbook/register',{name:$('forum-name').value,description:$('forum-description').value});
+                dismiss();notify('已注册，请打开认领链接');render();
+            }catch(err){await loadForumAccount(false);throw err;}finally{submit.disabled=false;}
+            return;
+        }
+        if(e.target.id==='hours-form'){
+            await request('schedule',{hours:{start:$('quiet-start').value,end:$('quiet-end').value}});
+            dismiss();notify('非迭代时段已保存');
+        }
         if(e.target.id==='compose-form'){const v=await request('messages',{message:$('message').value,edit});draft='';edit=false;notify('任务 #'+v.id+' 已入队');}
         if(e.target.id==='member-form'){const id=e.target.dataset.id;await request('member',{id:id||null,name:$('member-name').value,engine:id?null:$('member-engine').value});dismiss();notify('成员已保存');}
         if(e.target.id==='memory-form'){await request('memory',{text:$('core-note').value});dismiss();tab='core';notify('核心记忆版本已保存');}

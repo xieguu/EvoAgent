@@ -19,6 +19,7 @@ pub struct Config {
 }
 impl Config {
     pub fn api_ready(&self) -> Result<()> {
+        ensure!(!self.api_key_env.eq_ignore_ascii_case("MOLTBOOK_API_KEY"), "统筹 API 和 Moltbook 请使用各自的凭据");
         let url = reqwest::Url::parse(&self.api_endpoint).context("请在 config.json 填写完整的统筹 API 地址")?;
         let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         ensure!(url.scheme() == "https" || (url.scheme() == "http" && local), "远程 API 地址须使用 HTTPS");
@@ -130,6 +131,8 @@ pub struct Cycle {
 }
 #[derive(Clone,Serialize,Deserialize)]
 pub struct State {
+    #[serde(default)] pub iteration_quiet_hours: Option<crate::schedule::QuietHours>,
+    #[serde(default)] pub moltbook_research: bool,
     #[serde(default)]pub revision:u64,
     pub team:Vec<Member>,
     pub mode:String,
@@ -147,6 +150,8 @@ pub struct State {
 impl Default for State {
     fn default()->Self {
         Self {
+            iteration_quiet_hours: None,
+            moltbook_research: false,
             revision:0,
             team:initial_team(),
             mode:"ready".into(),
@@ -235,8 +240,8 @@ impl State {
         }
     }
 }
-const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub state:Arc<Mutex<State>>, db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
+#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf)->Result<Self> {
         ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");

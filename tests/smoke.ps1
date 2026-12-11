@@ -28,11 +28,16 @@ try {
     try { $portTest.Connect('127.0.0.1',47831) } catch {}
     $occupied=$portTest.Connected; $portTest.Close()
     Assert-That (-not $occupied) '测试需要独占 47831，请先关闭正常服务。'
-    & cargo test
+    $Cargo = Join-Path $Repo 'tools\cargo-gnu.bat'
+    & $Cargo test
     if($LASTEXITCODE -ne 0){throw 'Rust 单元测试失败'}
-    & cargo build --bin evoagent
+    $BuildEvents = & $Cargo build --bin evoagent --message-format=json-render-diagnostics
     if($LASTEXITCODE -ne 0){throw 'Rust 编译失败'}
-    $Exe=Join-Path $Repo 'target\debug\evoagent.exe'
+    $Artifact = $BuildEvents | Where-Object { $_.StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'evoagent' -and $_.executable } |
+        Select-Object -Last 1
+    if (-not $Artifact) { throw 'Cargo 没有返回 evoagent.exe 的位置' }
+    $Exe = $Artifact.executable
     $Node=(Get-Command node.exe -ErrorAction Stop).Source
     $Mock=Join-Path $PSScriptRoot 'fixture.cjs'
     $PortFile=Join-Path $Temp 'mock.port'; $Project=Join-Path $Temp 'project'
@@ -46,6 +51,15 @@ try {
     $env:EVO_CONFIG=Join-Path $Temp 'config.json';$env:EVO_DATA_DIR=Join-Path $Temp 'data'
     [IO.File]::WriteAllText($env:EVO_CONFIG,($cfg|ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
     $Server=Launch-Service
+    $forumAccount=Api 'moltbook/account' $null
+    Assert-That ($null -eq $forumAccount.PSObject.Properties['api_key']) '账号查询返回了私密凭据'
+    $null=Api 'schedule' @{hours=@{start='23:00';end='07:00'}}
+    $quiet=(Api 'state' $null).state.iteration_quiet_hours
+    Assert-That ($quiet.start -eq '23:00' -and $quiet.end -eq '07:00') '跨午夜时段未保存'
+    $invalid=$false
+    try { $null=Api 'schedule' @{hours=@{start='07:00';end='07:00'}} } catch { $invalid=$true }
+    Assert-That $invalid '相同时刻应被拒绝'
+    $null=Api 'moltbook/research' @{enabled=$true}
     $null=Api 'member' @{id='lead-1';name='调度员'}
     $null=Api 'member' @{id='worker-1';name='Blue Fox'}
     $null=Api 'member' @{id='worker-2';name='墨尺'}
@@ -70,6 +84,9 @@ try {
     $s=(Api 'state' $null).state
     Assert-That ($s.mode -eq 'paused' -and ($s.jobs|Where-Object id -eq $hold.id).status -eq 'interrupted') '中断恢复失败'
     Assert-That ($s.memories[-1].text -eq 'fixture memory') '记忆未持久化'
+    Assert-That ($s.iteration_quiet_hours.end -eq '07:00' -and $s.moltbook_research) '重启后论坛和时段设置丢失'
+    $null=Api 'schedule' @{hours=$null}
+    Assert-That ($null -eq (Api 'state' $null).state.iteration_quiet_hours) '非迭代时段未清除'
     Write-Host 'PASS: Windows CLI adapters, coordinator delegation, naming, accounting, restart recovery.'
 } finally {
     if($Server -and -not $Server.HasExited){$Server.Kill();$Server.WaitForExit()}

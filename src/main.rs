@@ -1,4 +1,7 @@
 mod engine;
+mod moltbook;
+mod schedule;
+mod startup;
 mod model;
 mod process;
 
@@ -59,6 +62,7 @@ async fn assets(RoutePath(name):RoutePath<String>)->Response {
     let (mime, bytes):(&str, &[u8])=match name.as_str() {
         "style.css"=>("text/css; charset=utf-8", include_bytes!("../web/style.css")),
         "icons.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/icons.js")),
+        "community.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/community.js")),
         "app.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/app.js")),
         "art.webp"=>("image/webp", include_bytes!("../web/art.webp")),
         _=>return StatusCode::NOT_FOUND.into_response(),
@@ -142,6 +146,8 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
             "auto_off"=>s.auto=false,
             "iteration"|"research"=> {
                 ensure!(s.mode=="ready", "请先恢复调度器");
+                ensure!(req.action != "iteration" || !s.iteration_quiet_hours.as_ref().is_some_and(schedule::QuietHours::active),
+                    "当前为每日非迭代时段，可在结束后启动迭代");
                 engine::new_cycle(s, &app, &req.action)?;
             }
             "end_cycle"=> {
@@ -177,6 +183,18 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
             _=>anyhow::bail!("未知控制操作"),
         }s.event(format!("操作员：{}", req.action));Ok(())})?;ack()
 }
+#[derive(Deserialize)]
+struct ScheduleInput { hours: Option<schedule::QuietHours> }
+async fn save_hours(Shared(app): Shared<App>, Json(input): Json<ScheduleInput>) -> Reply {
+    if let Some(hours) = &input.hours { hours.validate()?; }
+    app.change(|s| {
+        s.iteration_quiet_hours = input.hours;
+        s.event("已更新每日非迭代时段");
+        Ok(())
+    })?;
+    ack()
+}
+
 #[derive(Deserialize)]struct Note {text:String}
 async fn memory(Shared(app):Shared<App>, Json(req):Json<Note>)->Reply {
     let text=req.text.trim();
@@ -211,22 +229,33 @@ async fn stream(Shared(app):Shared<App>, RoutePath(id):RoutePath<u64>)->Reply {
     }
     Ok(Json(json!({"events":events})))
 }
-async fn serve()->Result<()> {
+async fn serve(launch: bool)->Result<()> {
     let config_path=env::var_os("EVO_CONFIG").map(PathBuf::from).unwrap_or_else(||PathBuf::from("config.json"));
-    let cfg:Config=serde_json::from_str(fs::read_to_string(config_path).context("请运行 Start.ps1 或创建 config.json")?.trim_start_matches('\u{feff}'))?;
+    let project_root = env::var_os("EVO_START_ROOT").map(PathBuf::from);
+    let cfg = startup::load_config(&config_path, launch, project_root.as_deref())?;
     let data=env::var_os("EVO_DATA_DIR").map(PathBuf::from).or_else(||env::var_os("LOCALAPPDATA").map(|s|PathBuf::from(s).join("EvoAgent"))).unwrap_or_else(||PathBuf::from("evo-data"));
     let listener=tokio::net::TcpListener::bind("127.0.0.1:47831").await.context("端口 47831 已占用，检查是否已有实例")?;
     let app=App::open(cfg, data)?;tokio::spawn(engine::scheduler(app.clone()));
     let router=Router::new().route("/", get(index)).route("/assets/{name}", get(assets)).route("/api/state", get(state))
     .route("/api/messages", post(send)).route("/api/member", post(member)).route("/api/control", post(control))
+    .route("/api/schedule", post(save_hours))
+    .route("/api/moltbook/posts", get(moltbook::posts))
+    .route("/api/moltbook/account", get(moltbook::account))
+    .route("/api/moltbook/register", post(moltbook::register))
+    .route("/api/moltbook/research", post(moltbook::settings))
     .route("/api/memory", post(memory)).route("/api/log/{id}", get(stream)).layer(DefaultBodyLimit::max(65536))
     .layer(middleware::from_fn(guard)).with_state(app);
     println!("EvoAgent  http://127.0.0.1:47831");
+    #[cfg(windows)]
+    if launch && env::var_os("EVO_START_BROWSER").is_some() {
+        startup::open_browser();
+    }
     axum::serve(listener, router).await?;
     Ok(())
 }
 fn main() {
-    if std::env::args().nth(1).as_deref()==Some("--agent-host") {
+    let argument = env::args_os().nth(1);
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--agent-host")) {
         std::process::exit(match process::host() {
             Ok(n)=>n,
             Err(e)=> {
@@ -235,6 +264,12 @@ fn main() {
             }
         });
     }
-    let result=tokio::runtime::Runtime::new().and_then(|rt|rt.block_on(serve()).map_err(std::io::Error::other));
-    if let Err(e)=result {eprintln!("{e}");std::process::exit(1);}
+    let launch = argument.as_deref() == Some(std::ffi::OsStr::new("--launch"));
+    let result = tokio::runtime::Runtime::new()
+        .map_err(anyhow::Error::from)
+        .and_then(|runtime| runtime.block_on(serve(launch)));
+    if let Err(e) = result {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
 }

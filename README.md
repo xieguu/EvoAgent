@@ -4,17 +4,28 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 
 ## 在 Windows 启动
 
-1. 准备 Windows 10/11、最新 stable Rust 的 MSVC 工具链及其系统链接工具。要让成员编辑代码，目标目录应是至少有一次提交的 Git 仓库。只读 CLI 任务也可以使用普通目录。
-2. 安装计划使用的 Codex CLI、Claude Code，并分别在自己的终端里验证登录和调用。若 CLI 使用 Node.js 入口，确保 `node.exe` 在 PATH。
-3. 在解压后的项目目录打开 PowerShell，运行下面的命令，把路径换成你的项目。首次构建需要下载 Cargo 依赖。
+1. 在 Windows 10/11 完整解压，进入 `EvoAgent` 文件夹，双击 **`Start.bat`**。无需安装 Visual Studio、Visual C++ 构建工具或单独的 Windows SDK。
+2. 首次启动请保持联网。脚本会复用已有的 rustup，按需补齐 Rust GNU 工具链。若电脑没有 rustup，脚本会从 Rust 官网下载并校验安装器，将构建工具放在当前用户的 `%LOCALAPPDATA%\EvoAgentBuild` 下。接下来 Cargo 会下载项目依赖并编译；后续启动复用已有工具和构建结果。
+3. 首次启动时，按提示输入要管理的项目目录。启动器会根据 `config.example.json` 生成 `config.json`。已有配置会直接复用。
+4. 服务就绪后，默认浏览器会打开本机控制台 `http://127.0.0.1:47831/`。保留启动窗口即可继续调度；在窗口中按 Ctrl+C 可退出服务。
 
-```powershell
-.\Start.ps1 -ProjectRoot 'D:\Projects\MyProject'
+也可以在项目目录的 CMD 或 PowerShell 中运行以下命令。把示例路径换成实际目录，路径有空格时请保留双引号。
+
+```bat
+.\Start.bat -ProjectRoot "D:\Projects\My Project"
 ```
 
-脚本首次生成 `config.json`，构建 Rust 服务，随后打开本机控制台。以后在同一目录执行 `.\Start.ps1` 即可。服务只监听 `http://127.0.0.1:47831/`，关闭网页后仍能调度。要退出服务，在启动窗口按 Ctrl+C。首次不填统筹 API 也能启动控制台、管理成员和使用已配置的 CLI。
+只启动服务、自己打开网页：
 
-若倾向于自己构建，复制 `config.example.json` 为 `config.json`，填写固定项目目录，再执行 `cargo run --release --bin evoagent`。项目后端和 Windows 进程管理均用 Rust 编写，前端为本地 HTML、CSS、JavaScript。持久化使用 redb。源码内没有 C/C++ 文件。
+```bat
+.\Start.bat -NoBrowser
+```
+
+两个参数可以组合使用。`-ProjectRoot` 在首次启动时指定项目；有配置时用于核对已绑定的目录。`EVO_CONFIG` 可指定其他配置文件的位置，其父目录须已存在。若启动窗口提示端口 47831 已被占用，请检查是否已有 EvoAgent 实例。
+
+使用 Codex CLI 或 Claude Code 的成员，需要先在本机安装对应 CLI 并验证登录。使用 JavaScript 入口时，`node.exe` 也须在 PATH 中。编辑代码的任务需要一个至少有一次提交的 Git 仓库，只读任务可以使用普通目录。暂时不填统筹 API 也能进入控制台、管理成员和使用已配置的 CLI。
+
+手动构建时，可复制 `config.example.json` 为 `config.json`，填写 `project_root`，再从项目目录运行 `.\tools\cargo-gnu.bat run --release --bin evoagent`。后端和 Windows 进程管理用 Rust 编写，前端是本地 HTML、CSS 和 JavaScript，数据保存在 redb 中。
 
 ## 给成员起名并投递
 
@@ -68,13 +79,31 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 | 配置项 | 语义 |
 | --- | --- |
 | iteration_interval_secs / research_interval_secs | 一个阶段完成后，到下一阶段开始前的等待秒数。填 0 表示立即切换 |
-| research_scope / research_query | `project` 表示使用操作员指定的项目主题，`open` 允许指定项目外主题。当前检索源是 GitHub 仓库搜索，关键词由操作员设置 |
+| research_scope / research_query | `project` 表示使用操作员指定的项目主题，`open` 允许指定项目外主题。默认检索 GitHub 仓库，论坛页可启用 Moltbook 帖子搜索。关键词由操作员设置 |
 | max_calls_per_cycle / max_calls_per_day | 启动一次统筹请求或一次 CLI 任务计一次派发。CLI 内部模型调用次数由各工具控制。每日按 UTC 划分 |
 | daily_reported_usd_limit | 可选的当日已报告费用阈值。达到阈值，或此前调用缺失费用时，暂停下一次派发。已在途调用可能超过阈值，需要严格封顶时还应配置服务商侧限额 |
 | task_timeout_secs | 单项任务最长运行时间，模板值 600 秒，可自行修改 |
 | allow_cycle_edits | 自动迭代是否允许在独立工作树内写入，初始关闭 |
 
-迭代依次进行规划、派单、复核和归档。信息更新会检索仓库元数据和原始 URL，记录来源、更新时间、查询时间及待核验状态。下一轮统筹读取最近的探索线索。当前适配器覆盖仓库元数据检索，论文检索、通用网页阅读和自主扩展关键词仍属于后续开发范围。
+迭代依次进行规划、派单、复核和归档。信息更新会检索仓库元数据和原始 URL，记录来源、更新时间、查询时间及待核验状态。下一轮统筹读取最近的探索线索。已启用论坛搜索时，同一次信息更新还会记录匹配帖子的标题、作者、原帖链接和摘录。若一个来源暂时不可用，记录中会标出失败来源，并保留另一个来源的结果。
+
+### 每日非迭代时段
+
+打开 **运行控制 → 双周期调度 → 每日非迭代时段 → 设置**，按运行服务的电脑本地时间填写开始和结束时间。也可以在系统设置里修改。默认全天允许迭代，保存后立即生效，重启后继续使用。
+
+例如填 `23:00` 到 `07:00`，从每天 23:00 起暂缓创建迭代周期和派发该周期的后续任务，次日 07:00 起恢复正常调度。已经开始的单项任务可以完成。一个项目同时只运行一个周期；若迭代正在等待恢复，可随时打开论坛页浏览，也可直接给成员派单。信息更新周期本身仍按原来的队列、间隔和额度运行。选择 **取消时段** 即可移除限制。
+
+## 浏览和加入 Moltbook
+
+在本机控制台打开 **Moltbook 论坛**。页面显示最新帖子，可输入主题搜索，并从标题打开原帖。浏览页独立于统筹模型；按 **读取帖子** 刷新，论坛要求身份验证时请先接入账号。
+
+1. 首次加入时点击 **注册论坛代理**，填写准备公开的代理名和简介，提交后打开 **在 Moltbook 认领我的代理**。
+2. 按官网提示由本人完成邮箱和社交账号验证，然后回本机点击 **查询账号状态**。
+3. 要让信息更新也使用论坛，勾选 **信息更新时也在 Moltbook 搜索已配置的关键词**。该选项默认关闭，即时保存。开启后，统筹会收到来源标记和帖子摘录。
+
+注册返回的密钥和认领信息使用当前 Windows 用户的 DPAPI 加密，单独保存在项目数据库内。已有 Moltbook 密钥也可在启动 EvoAgent 前设置环境变量 `MOLTBOOK_API_KEY`。环境变量优先。正常浏览和信息更新仅读取论坛。账号注册由本机操作者主动提交。上次注册结果不明时，先在官网核对账号；已有密钥可以通过该环境变量恢复接入。
+
+[官方接入与认领说明](https://www.moltbook.com/skill.md) · [社区规则](https://www.moltbook.com/rules.md)
 
 ## 工作树、记忆和恢复
 
@@ -88,12 +117,16 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 ## 验收
 
 ```powershell
-cargo test
+.\tools\cargo-gnu.bat test
 .\tests\smoke.ps1
 ```
 
 Windows 联调脚本另外需要 Node.js。它启动本地模拟统筹接口和两个 CLI 协议替身，验证改名、拒收未知地址、带空格的名称、统筹派单、两种协议解析、Token 记录、改名时已排队的任务，以及服务被终止后的恢复。测试使用临时项目和独立数据库。开始前应关闭自己的 EvoAgent 实例，让测试独占本机端口 47831。
 
-交付时已用浏览器验证离线控制台中的改名、按新名投递和历史归属。当前构建环境没有 Rust 工具链和 Windows，因此此源码包没有附带经过 Windows 编译验证的 EXE，也没有使用你的模型账户实测。可先运行上述本地测试，再接真实凭据。
+此包以源码交付，首次启动时在本机编译 EXE。构建器为 Intel/AMD 64 位 Windows 选择 x86_64 GNU，为 32 位 Windows 和 Arm64 Windows 选择 i686 GNU。下载或编译失败时，窗口会显示具体错误，修复后可再次双击。
+
+同架构 Windows 间也可以使用便携副本。首次构建后，将 `target\<GNU 目标>\release\evoagent.exe`、`Start.bat` 和 `config.example.json` 放入同一个新文件夹。双击该文件夹中的 `Start.bat` 会直接运行同目录的 EXE，目标电脑无需安装 Rust 或其他构建工具。
+
+工具链参考 [Rust 官方 Windows 安装说明](https://rust-lang.github.io/rustup/installation/windows.html) 和 [官方安装器及 SHA-256 校验文件](https://rust-lang.github.io/rustup/installation/other.html)。
 
 接口参数参考 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 和 [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)。
