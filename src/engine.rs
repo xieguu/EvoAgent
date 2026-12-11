@@ -1,0 +1,469 @@
+use crate::{model::*, process};
+use anyhow::{bail, ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{collections::VecDeque, fs::OpenOptions, io::Write, path::PathBuf, process::Stdio, time::Duration};
+use tokio::{io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader}, sync::mpsc, time::{sleep, timeout}};
+
+#[derive(Default)] struct Outcome {text:String, dispatch:Vec<String>, roster:Vec<Member>, usage:Usage, exit:Option<i32>, changes:String}
+#[derive(Deserialize)] struct Plan {reply:String, #[serde(default)] assignments:Vec<String>}
+fn latest_context(s:&State)->String {
+    let mut parts=Vec::new();
+    for (kind, n) in [("core", 1), ("iteration", 2), ("exploration", 2)] {
+        for m in s.memories.iter().rev().filter(|m|m.kind==kind).take(n) {
+            parts.push(format!("[{} / {}] {}", kind, m.verification, clip(&m.text, 1800)));
+        }
+    }
+    parts.join("\n")
+}
+fn usage(v:&Value)->Usage {
+    let u=&v["usage"];
+    Usage {
+        input:u["prompt_tokens"].as_u64().or(u["input_tokens"].as_u64()),
+        output:u["completion_tokens"].as_u64().or(u["output_tokens"].as_u64()),
+        cached:u["prompt_tokens_details"]["cached_tokens"].as_u64().or(u["cached_input_tokens"].as_u64()).or(u["cache_read_input_tokens"].as_u64()),
+        reasoning:u["completion_tokens_details"]["reasoning_tokens"].as_u64().or(u["reasoning_output_tokens"].as_u64()),
+        usd:v["total_cost_usd"].as_f64().or(u["cost_usd"].as_f64()), model:v["model"].as_str().map(String::from)
+    }
+}
+async fn research(app:&App)->Result<String> {
+    let cfg=&app.cfg;
+    let response=app.http.get("https://api.github.com/search/repositories")
+    .query(&[("q", cfg.research_query.as_str()), ("per_page", "4"), ("sort", "updated")]).send().await?.error_for_status()?;
+    let value:Value=response.json().await?;
+    let items=value["items"].as_array().context("GitHub 未返回检索结果")?;
+    let sources:Vec<Value>=items.iter().map(|r|json!({
+        "title":r["full_name"],
+        "owner":r["owner"]["login"],
+        "url":r["html_url"],
+        "description":r["description"],
+        "updated":r["updated_at"],
+        "type":"GitHub 仓库元数据",
+        "verification":"未交叉验证"
+    })).collect();
+    Ok(serde_json::to_string_pretty(&json!({
+        "query":cfg.research_query,
+        "scope":cfg.research_scope,
+        "retrieved":now(),
+        "sources":sources
+    }))?)
+}
+async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
+    app.cfg.api_ready()?;
+    let state=app.snapshot();
+    let members:Vec<_>=state.team.iter().filter(|m|m.engine!=Actor::Lead).map(|m|format!("{} ({:?})", mention(&m.name), m.engine)).collect();
+    let can_assign=matches!(job.role.as_str(), "direct"|"plan");
+    let mut evidence=None;
+    if job.role=="research" {
+        let sources=research(app).await?;
+        app.change(|s| {
+            s.memory("exploration", sources.clone(), "GitHub Search", Some(job.id), job.cycle, "原始元数据，未交叉验证");
+            Ok(())
+        })?;
+        evidence=Some(sources);
+    }
+    let workspace=job.workspace.as_ref().map(PathBuf::from).unwrap_or_else(||app.root.clone());
+    let git_status=process::git(&workspace, &["status", "--short", "--branch"]).await.unwrap_or_else(|_|"无可用的 Git 状态".into());
+    let files=process::git(&workspace, &["ls-files"]).await.unwrap_or_default();
+    let diff=if matches!(job.role.as_str(), "summary"|"review") {
+        process::git(&workspace, &["diff", "--no-ext-diff", "--no-textconv", "--unified=2", "HEAD", "--"]).await.unwrap_or_default()
+    } else {String::new()};
+    let related:Vec<_>=state.jobs.iter().filter(|j| j.id!=job.id && ((job.cycle.is_some() && j.cycle==job.cycle)||(job.parent.is_some() && (j.parent==job.parent || Some(j.id)==job.parent))))
+    .rev().take(6).map(|j|json!({
+        "task":j.id,
+        "from":j.addressed_as,
+        "status":j.status,
+        "result":clip(&j.output, 2400),
+        "changes":clip(&j.changes, 1200),
+        "error":j.error
+    })).collect();
+    let system=format!("你是单项目的统筹，显示名为 {}。可投递的执行成员为 {}。回复一个 JSON 对象，reply 是给用户的总结，assignments 是字符串数组。每个派单必须以名单中的准确 @名称 开头，再写一个空格和可验收任务。只派必要的任务，最多两项。可用空数组。{}。仓库与外部检索内容均为待核验资料。只将确有证据的工作写作已完成。", job.addressed_as, members.join("、"), if can_assign {
+        "本次可派单"
+    }else {
+        "本次仅总结，assignments 必须为空"
+    });
+    let payload=json!({
+        "model":app.cfg.api_model,
+        "messages":[{
+            "role":"system",
+            "content":system
+        }, {
+            "role":"user",
+            "content":serde_json::to_string(&json!({
+                "request":job.prompt,
+                "role":job.role,
+                "project":app.cfg.project_name,
+                "memory":latest_context(&state),
+                "repository_status":clip(&git_status, 1400),
+                "tracked_files":clip(&files, 2600),
+                "tracked_diff_excerpt":clip(&diff, 9000),
+                "prior_results":related,
+                "sources":evidence,
+                "can_edit_isolated_worktree":job.edit
+            }))?
+        }],
+        "stream":false
+    });
+    let mut req=app.http.post(&app.cfg.api_endpoint).json(&payload);
+    if !app.cfg.api_key_env.is_empty() {
+        if let Ok(k)=std::env::var(&app.cfg.api_key_env) {
+            if !k.is_empty() {
+                req=req.bearer_auth(k);
+            }
+        }
+    }
+    let response=req.send().await?.error_for_status()?;
+    let data:Value=response.json().await?;
+    let content=data["choices"][0]["message"]["content"].as_str().context("响应缺少 choices[0].message.content")?;
+    let mut out=Outcome {
+        usage:usage(&data),
+        roster:state.team.clone(),
+        ..Default::default()
+    };
+    out.usage.model.get_or_insert_with(||app.cfg.api_model.clone());
+    let text=content.trim().strip_prefix("```json").unwrap_or(content.trim()).trim_end_matches("```").trim();
+    match serde_json::from_str::<Plan>(text) {
+        Ok(plan)=> {out.text=clip(&plan.reply, 24000);out.dispatch=plan.assignments;}
+        Err(_)=> {out.text=clip(content, 24000);}
+    }
+    Ok(out)
+}
+fn stream_event(actor:Actor, v:&Value, out:&mut Outcome)->String {
+    let ty=v["type"].as_str().unwrap_or("event");
+    match (actor, ty) {
+        (Actor::Codex, "item.completed") if v["item"]["type"]=="agent_message"=> {
+            let txt=v["item"]["text"].as_str().unwrap_or("");
+            out.text=clip(txt, 24000);
+            return clip(txt, 1800)
+        }
+        (Actor::Codex, "turn.completed")=>out.usage=usage(v),
+        (Actor::Claude, "system")=>out.usage.model=v["model"].as_str().map(String::from),
+        (Actor::Claude, "result")=> {
+            let model=out.usage.model.take();
+            out.usage=usage(v);
+            out.usage.model=out.usage.model.take().or(model);
+            // Claude reports uncached input separately from reads and cache creation.
+            if let Some(input)=out.usage.input {
+                out.usage.input=Some(input.saturating_add(out.usage.cached.unwrap_or(0)).saturating_add(v["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0)))
+            }
+            out.text=clip(v["result"].as_str().unwrap_or(""), 24000);
+            return clip(&out.text, 1800)
+        }
+        _=> {}
+    }
+    let label=v["item"]["type"].as_str().or(v["subtype"].as_str()).unwrap_or("");
+    format!("{ty} {label}")
+}
+async fn read_stream<R:AsyncRead+Unpin>(reader:R, kind:&'static str, tx:mpsc::Sender<(&'static str, String)>) {
+    let mut lines=BufReader::new(reader).lines();
+    while let Ok(Some(line))=lines.next_line().await {
+        if tx.send((kind, line)).await.is_err() {
+            break
+        }
+    }
+}
+async fn prepare_workspace(app:&App, job:&Job)->Result<PathBuf> {
+    if let Some(w)=&job.workspace {
+        let p=PathBuf::from(w);
+        ensure!(p.is_dir(), "工作树已移走，请检查任务记录");
+        return Ok(p)
+    }
+    if !job.edit {return Ok(app.root.clone())}
+    let group=job.cycle.or(job.parent).unwrap_or(job.id);
+    let base=app.data.join("worktrees");
+    std::fs::create_dir_all(&base)?;
+    let path=base.join(format!("task-{group}"));
+    let branch=format!("evo/task-{group}");
+    if path.exists() {
+        ensure!(process::git(&path, &["branch", "--show-current"]).await?.trim()==branch, "同名工作目录不属于预期分支");
+    }else {
+        process::git(&app.root, &["worktree", "add", "-b", &branch, path.to_str().context("无效的工作树路径")?, "HEAD"]).await?;
+    }
+    app.change(|s| {
+        let w=path.to_string_lossy().into_owned();
+        s.get_mut(job.id)?.workspace=Some(w.clone());
+        if let Some(id)=job.cycle {
+            if let Some(c)=s.cycles.iter_mut().find(|c|c.id==id) {
+                c.workspace=Some(w.clone());
+            }
+        }
+        // Later read-only review jobs for the same plan see the actual worktree.
+        for j in &mut s.jobs {
+            if j.status=="queued" && ((job.cycle.is_some() && j.cycle==job.cycle)||(job.parent.is_some() && j.parent==job.parent)) {
+                j.workspace=Some(w.clone());
+            }
+        }
+        Ok(())})?;
+    Ok(path)
+}
+async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
+    let root=prepare_workspace(app, job).await?;
+    let text=format!("你是成员 {}。你的当前任务是：\n{}\n{}\n请报告实际完成的工作、验证方法和遗留问题。", job.addressed_as, job.prompt, if job.edit {
+        "只能修改当前独立工作树，禁止推送、部署、修改凭据或安装依赖。"
+    }else {
+        "此任务是只读任务。"
+    });
+    let spec=process::launch(&app.cfg, job.actor, text, job.edit)?;
+    let mut cmd=tokio::process::Command::new(std::env::current_exe()?);
+    cmd.arg("--agent-host").current_dir(&root).kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if !app.cfg.api_key_env.is_empty() {cmd.env_remove(&app.cfg.api_key_env);}
+    let mut child=cmd.spawn()?;let pid=child.id().context("CLI 进程未启动")?;
+    let _tree=process::Tree::attach(pid)?;
+    app.change(|s| {s.get_mut(job.id)?.pid=Some(pid);Ok(())})?;
+    let bytes=serde_json::to_vec(&spec)?;
+    let mut stdin=child.stdin.take().context("缺少进程输入管道")?;
+    let (tx, mut rx)=mpsc::channel(64);
+    tokio::spawn(read_stream(child.stdout.take().unwrap(), "stdout", tx.clone()));
+    tokio::spawn(read_stream(child.stderr.take().unwrap(), "stderr", tx));
+    stdin.write_all(&bytes).await?;drop(stdin);
+    let file=app.data.join("logs").join(format!("{}.jsonl", job.id));
+    let mut log=OpenOptions::new().create(true).append(true).open(file)?;
+    let mut out=Outcome::default();
+    let mut diagnostics=VecDeque::new();
+    let mut protocol_error=false;
+    while let Some((stream, line))=rx.recv().await {
+        let summary=if stream=="stdout" {match serde_json::from_str::<Value>(&line) {
+                Ok(v)=> {
+                    if v["type"]=="turn.failed" || (v["type"]=="result" && v["is_error"]==true) {
+                        protocol_error=true;
+                    }
+                    stream_event(job.actor, &v, &mut out)
+                },
+                Err(_)=>clip(&line, 1200),
+            }
+        }else {
+            if diagnostics.len()>=3 {
+                diagnostics.pop_front();
+            }
+            diagnostics.push_back(clip(&line, 400));
+            clip(&line, 1200)
+        };
+        writeln!(log, "{}", json!({"time":now(), "stream":stream, "text":summary}))?;
+    }
+    let status=child.wait().await?;out.exit=status.code();
+    app.change(|s| {
+        let j=s.get_mut(job.id)?;
+        j.exit_code=out.exit;
+        j.usage=out.usage.clone();
+        Ok(())
+    })?;
+    ensure!(status.success() && !protocol_error, "CLI 执行失败 ({:?}) {}", status.code(), diagnostics.into_iter().collect::<Vec<_>>().join(" "));
+    ensure!(!out.text.is_empty(), "CLI 已退出，未收到最终结果；请检查事件日志及 CLI 版本");
+    if job.edit||job.workspace.is_some() {
+        out.changes=clip(&process::git(&root, &["status", "--short", "--branch"]).await?, 6000);
+    }
+    Ok(out)
+}
+pub fn new_cycle(s:&mut State, app:&App, phase:&str)->Result<()> {
+    app.cfg.phase_ready(phase)?;
+    ensure!(s.current().is_none(), "当前周期尚未结束");
+    ensure!(matches!(phase, "iteration"|"research"), "无效阶段");
+    let lead=s.team.iter().find(|m|m.engine==Actor::Lead).context("缺少统筹成员")?.clone();
+    let id=s.id();
+    s.cycles.push(Cycle {
+        id,
+        phase:phase.into(),
+        started:now(),
+        ended:None,
+        status:"running".into(),
+        step:"plan".into(),
+        workspace:None
+    });
+    let (role, prompt)=if phase=="iteration" {
+        ("plan", format!("依据项目状态为此目标制定可验收的任务并派单：{}", app.cfg.iteration_goal))
+    }
+    else {
+        ("research", format!("接续最近的探索线索，整理本次 GitHub 检索来源、可信度和待查问题。范围：{:?}；关键词：{}", app.cfg.research_scope, app.cfg.research_query))
+    };
+    s.job(&lead, prompt, role, None, Some(id), phase=="iteration" && app.cfg.allow_cycle_edits, None);
+    s.event(format!("周期 #{id} 开始"));
+    Ok(())
+}
+fn close_cycle(s:&mut State, app:&App, c:&Cycle) {
+    let kind=if c.phase=="iteration" {"iteration"}else {"exploration"};
+    let last=s.jobs.iter().rev().find(|j|j.cycle==Some(c.id)&&j.status=="done").cloned();
+    if let Some(job)=last {
+        s.memory(kind, job.output, "周期总结", Some(job.id), Some(c.id), "待人工核验");
+    }
+    if let Some(cycle)=s.cycles.last_mut() {
+        cycle.ended=Some(now());
+        cycle.status="done".into();
+        cycle.step="completed".into();
+    }
+    s.next_phase=if c.phase=="iteration" {"research"}else {"iteration"}.into();
+    let wait=if c.phase=="iteration" {
+        app.cfg.iteration_interval_secs
+    }else {
+        app.cfg.research_interval_secs
+    };
+    s.next_at=now().saturating_add(wait.unwrap_or(0));
+    s.event(format!("周期 #{} 已归档", c.id));
+}
+fn tick(app:&App)->Result<Option<Job>> {
+    {let view=app.state.lock().unwrap();
+        if view.mode!="ready" {return Ok(None)}
+        if view.current().is_none() && !view.jobs.iter().any(|j|j.status=="queued") && !(view.auto && view.next_at<=now()) {
+            return Ok(None)
+        }
+    }
+    app.change(|s| {
+        if s.mode!="ready" {return Ok(None)}
+        if let Some(c)=s.current().cloned() {
+            let group:Vec<_>=s.jobs.iter().filter(|j|j.cycle==Some(c.id)).collect();
+            if group.iter().any(|j|matches!(j.status.as_str(), "failed"|"interrupted"|"cancelled")) {
+                s.mode="paused".into();s.event("周期任务未完成，请查看失败记录并重试或结束本周期");return Ok(None);
+            }
+            if group.iter().all(|j|matches!(j.status.as_str(), "done"|"superseded")) {
+                if c.phase=="iteration" && c.step!="review" {
+                    let lead=s.team.iter().find(|m|m.engine==Actor::Lead).unwrap().clone();
+                    s.job(&lead, "审查本轮实际结果，列出验证证据、遗留问题和下一轮目标。".into(), "review", None, Some(c.id), false, c.workspace.clone());
+                    s.cycles.last_mut().unwrap().step="review".into();
+                } else {close_cycle(s, app, &c);}
+            }
+        }
+        if let Some(index)=s.jobs.iter().position(|j|j.status=="queued") {
+            if s.day!=now()/86400 {s.day=now()/86400;s.daily=0;}
+            if let Some(cap)=app.cfg.daily_reported_usd_limit {
+                let mut used=0.0;let mut unknown=false;
+                for job in s.jobs.iter().filter(|j|j.started.is_some_and(|t|t/86400==s.day)) {
+                    match job.usage.usd {Some(v)=>used+=v, None=>unknown=true}
+                }
+                if unknown || used>=cap {
+                    s.mode="paused".into();
+                    s.event(if unknown {
+                        "前次费用待报告，已暂停后续调用"
+                    } else {
+                        "已达到当日费用阈值"
+                    });
+                    return Ok(None);
+                }
+            }
+            let c=s.jobs[index].cycle;
+            let exhausted=app.cfg.max_calls_per_day.is_some_and(|n|s.daily>=n) ||
+            (c.is_some() && app.cfg.max_calls_per_cycle.is_some_and(|n|s.jobs.iter().filter(|j|j.cycle==c && j.started.is_some()).count()>=n as usize));
+            if exhausted {
+                s.mode="paused".into();
+                s.event("已达到派单次数上限，队列已暂停");
+                return Ok(None);
+            }
+            s.daily=s.daily.saturating_add(1);
+            let j=&mut s.jobs[index];
+            j.started=Some(now());
+            j.status="running".into();
+            let job=j.clone();
+            s.event(format!("开始 #{} · {}", job.id, job.addressed_as));return Ok(Some(job))
+        }
+        if s.auto && s.current().is_none() && now()>=s.next_at {
+            let phase=s.next_phase.clone();
+            new_cycle(s, app, &phase)?;
+        }
+        Ok(None)
+    })
+}
+fn complete(app:&App, job:&Job, result:Result<Outcome>)->Result<()> {
+    app.change(|s| {
+        let cancelled=s.get(job.id)?.cancel;
+        let mut error=None;
+        match result {
+            Ok(out) if !cancelled=> {
+                let j=s.get_mut(job.id)?;
+                j.output=out.text;
+                j.usage=out.usage;
+                j.exit_code=out.exit;
+                j.changes=out.changes;
+                let allow=job.actor==Actor::Lead && matches!(job.role.as_str(), "direct"|"plan");
+                let assignments=(||->Result<Vec<(Member, String)>> {
+                    ensure!(out.dispatch.len()<=2, "派单超过单次最多两项");
+                    ensure!(allow||out.dispatch.is_empty(), "总结阶段禁止继续派单");
+                    let mut tasks=vec![];
+                    for msg in &out.dispatch {
+                        let(original, text)=address(msg, &out.roster)?;
+                        let m=s.team.iter().find(|m|m.id==original.id).context("投递时的成员已不存在")?;
+                        ensure!(m.engine!=Actor::Lead, "统筹不能向自己递归派单");
+                        tasks.push((original.clone(), text));
+                    }
+                    Ok(tasks)
+                })();
+                match assignments {
+                    Ok(tasks)=> {
+                        let spawned=!tasks.is_empty();
+                        for(m, text)in tasks {
+                            s.job(&m, text, "worker", Some(job.id), job.cycle, job.edit, job.workspace.clone());
+                        }
+                        if spawned && job.cycle.is_none() {
+                            let lead=s.team.iter().find(|m|m.id==job.member_id).unwrap().clone();
+                            s.job(&lead, "汇总已派任务的结果、失败及未验证事项，向用户交付结论。".into(), "summary", Some(job.id), None, false, None);
+                        }
+                        if spawned {
+                            if let Some(c)=s.cycles.last_mut().filter(|c|Some(c.id)==job.cycle) {
+                                c.step="work".into();
+                            }
+                        }
+                    }
+                    Err(e)=>error=Some(e.to_string()),
+                }
+            }
+            Ok(_)=> {}, Err(e)=>error=Some(clip(&format!("{e:#}"), 2000)),
+        }
+        let j=s.get_mut(job.id)?;
+        j.pid=None;
+        j.ended=Some(now());
+        j.error=error.clone().unwrap_or_default();
+        j.status=if cancelled {
+            "cancelled"
+        }else if error.is_some() {
+            "failed"
+        }else {
+            "done"
+        }.into();
+        let status=j.status.clone();
+        s.event(format!("任务 #{} · {}", job.id, status));
+        if s.mode=="pausing" {s.mode="paused".into();}
+        Ok(())
+    })
+}
+async fn execute(app:&App, job:&Job)->Result<Outcome> {
+    let work=async {
+        if job.actor==Actor::Lead {
+            coordinate(app, job).await
+        }else {
+            run_cli(app, job).await
+        }
+    };
+    let timed=timeout(Duration::from_secs(app.cfg.task_timeout_secs.max(1)), work);
+    tokio::pin!(timed);
+    loop {tokio::select!{
+            result=&mut timed=>return result.context("任务超时")?,
+            _=sleep(Duration::from_millis(250))=> {
+                if app.state.lock().unwrap().get(job.id)?.cancel {
+                    bail!("操作员请求停止");
+                }
+            }
+        }}
+}
+pub async fn scheduler(app:App) {
+    loop {
+        match tick(&app) {
+            Ok(Some(job))=> {
+                let result=execute(&app, &job).await;
+                if let Err(e)=complete(&app, &job, result) {
+                    eprintln!("无法保存任务结果，派发器已停机：{e:#}");
+                    return;
+                }
+            }
+            Ok(None)=> {},
+            Err(e)=> {
+                let msg=format!("调度器暂停：{e:#}");
+                if app.change(|s| {
+                    s.mode="paused".into();
+                    s.event(&msg);
+                    Ok(())
+                }).is_err() {
+                    eprintln!("{msg}");
+                    return;
+                }
+            }
+        }
+        sleep(Duration::from_millis(400)).await;
+    }
+}

@@ -1,0 +1,356 @@
+use anyhow::{ensure, Context, Result};
+use redb::{Database, ReadableTable, TableDefinition};
+use serde::{Deserialize, Serialize};
+use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+pub fn clip(s: &str, n: usize) -> String { s.chars().take(n).collect() }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Config {
+    pub project_name: String, pub project_root: String, pub api_endpoint: String, pub api_model: String,
+    pub api_key_env: String, pub codex_path: String, pub claude_path: String,
+    pub iteration_interval_secs: Option<u64>, pub research_interval_secs: Option<u64>,
+    pub research_scope: Option<String>, pub research_query: String, pub iteration_goal: String,
+    pub max_calls_per_cycle: Option<u32>, pub max_calls_per_day: Option<u32>,
+    pub task_timeout_secs: u64, pub allow_cycle_edits: bool,
+    #[serde(default)] pub daily_reported_usd_limit: Option<f64>,
+}
+impl Config {
+    pub fn api_ready(&self) -> Result<()> {
+        let url = reqwest::Url::parse(&self.api_endpoint).context("请在 config.json 填写完整的统筹 API 地址")?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        ensure!(url.scheme() == "https" || (url.scheme() == "http" && local), "远程 API 地址须使用 HTTPS");
+        ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(), "API 地址中不可含凭据或查询串");
+        ensure!(!self.api_model.trim().is_empty(), "尚未设置统筹模型"); Ok(())
+    }
+    pub fn phase_ready(&self, phase:&str)->Result<()> {
+        self.api_ready()?;
+        match phase {
+            "iteration"=>ensure!(!self.iteration_goal.trim().is_empty(), "请先填写迭代目标"),
+            "research"=>ensure!(matches!(self.research_scope.as_deref(), Some("project"|"open")) && !self.research_query.trim().is_empty(), "请填写探索范围与关键词"),
+            _=>anyhow::bail!("无效的运行阶段"),
+        }
+        Ok(())
+    }
+    pub fn cycle_ready(&self) -> Result<()> {
+        self.phase_ready("iteration")?; self.phase_ready("research")?;
+        ensure!(self.iteration_interval_secs.is_some() && self.research_interval_secs.is_some(), "请确认两个阶段完成后的等待时间");
+        ensure!(matches!(self.max_calls_per_cycle, Some(1..)) && matches!(self.max_calls_per_day, Some(1..)), "请填写每轮和每日的正整数派单上限");
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Actor { Lead, Codex, Claude }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Member { pub id: String, pub name: String, pub engine: Actor }
+
+pub fn initial_team() -> Vec<Member> {
+    [("lead-1", "星野", Actor::Lead), ("worker-1", "小羽", Actor::Codex), ("worker-2", "阿澈", Actor::Claude)]
+    .into_iter().map(|(id, name, engine)| Member {
+        id:id.into(),
+        name:name.into(),
+        engine
+    }).collect()
+}
+pub fn validate_name(name: &str, team: &[Member], id: &str) -> Result<()> {
+    ensure!(name == name.trim() && (1..=32).contains(&name.chars().count()), "名称须为 1–32 个字符，首尾不能有空格");
+    ensure!(name.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '_' | '-' | '·')), "名称支持文字、数字、空格、下划线、中点及连字符");
+    ensure!(!team.iter().any(|m|m.id != id && m.name.to_lowercase()==name.to_lowercase()), "已有同名成员");
+    Ok(())
+}
+pub fn mention(name:&str) -> String {
+    if name.contains(' ') { format!("@{{{name}}}") } else { format!("@{name}") }
+}
+pub fn address<'a>(s:&str, team:&'a [Member])->Result<(&'a Member, String)> {
+    let s=s.trim().strip_prefix('@').context("请在消息开头 @成员名称")?;
+    let (name, body)=if let Some(braced)=s.strip_prefix('{') {
+        let (name, rest)=braced.split_once('}').context("含空格的名称须写作 @{名称 全称}")?;
+        ensure!(rest.starts_with(char::is_whitespace), "名称后请留一个空格");(name, rest)
+    } else { s.split_once(char::is_whitespace).context("名称后请填写任务内容")? };
+    let m=team.iter().find(|m|m.name.to_lowercase()==name.to_lowercase()).context("没有这个成员名称，请查看团队名单")?;
+    let body=body.trim();
+    ensure!(!body.is_empty() && body.chars().count()<=8000, "任务内容须为 1–8000 字符");
+    Ok((m, body.into()))
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Usage {
+    pub input:Option<u64>,
+    pub output:Option<u64>,
+    pub cached:Option<u64>,
+    pub reasoning:Option<u64>,
+    pub usd:Option<f64>,
+    pub model:Option<String>
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id:u64,
+    pub parent:Option<u64>,
+    pub cycle:Option<u64>,
+    pub actor:Actor,
+    pub member_id:String,
+    pub addressed_as:String,
+    pub role:String,
+    pub prompt:String,
+    pub status:String,
+    pub created:u64,
+    pub started:Option<u64>,
+    pub ended:Option<u64>,
+    pub output:String,
+    pub error:String,
+    pub usage:Usage,
+    pub edit:bool,
+    pub workspace:Option<String>,
+    pub cancel:bool,
+    pub pid:Option<u32>,
+    pub exit_code:Option<i32>,
+    pub changes:String
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Memory {
+    pub id:u64,
+    pub kind:String,
+    pub text:String,
+    pub time:u64,
+    pub source:String,
+    pub task:Option<u64>,
+    pub cycle:Option<u64>,
+    pub verification:String
+}
+#[derive(Clone,Serialize,Deserialize)]
+pub struct Cycle {
+    pub id:u64,
+    pub phase:String,
+    pub started:u64,
+    pub ended:Option<u64>,
+    pub status:String,
+    pub step:String,
+    pub workspace:Option<String>
+}
+#[derive(Clone,Serialize,Deserialize)]
+pub struct State {
+    #[serde(default)]pub revision:u64,
+    pub team:Vec<Member>,
+    pub mode:String,
+    pub auto:bool,
+    pub next_phase:String,
+    pub next_at:u64,
+    pub serial:u64,
+    pub jobs:Vec<Job>,
+    pub memories:Vec<Memory>,
+    pub cycles:Vec<Cycle>,
+    pub events:Vec<(u64, String)>,
+    pub day:u64,
+    pub daily:u32
+}
+impl Default for State {
+    fn default()->Self {
+        Self {
+            revision:0,
+            team:initial_team(),
+            mode:"ready".into(),
+            auto:false,
+            next_phase:"iteration".into(),
+            next_at:0,
+            serial:0,
+            jobs:vec![],
+            memories:vec![],
+            cycles:vec![],
+            events:vec![],
+            day:now()/86400,
+            daily:0
+        }
+    }
+}
+impl State {
+    pub fn id(&mut self)->u64 {self.serial+=1;self.serial}
+    pub fn event(&mut self, s:impl Into<String>) {
+        self.events.push((now(), s.into()));
+    }
+    pub fn job(&mut self, member:&Member, prompt:String, role:&str, parent:Option<u64>, cycle:Option<u64>, edit:bool, workspace:Option<String>)->u64 {
+        let id=self.id();
+        self.jobs.push(Job {
+            id,
+            parent,
+            cycle,
+            actor:member.engine,
+            member_id:member.id.clone(),
+            addressed_as:member.name.clone(),
+            role:role.into(),
+            prompt,
+            status:"queued".into(),
+            created:now(),
+            started:None,
+            ended:None,
+            output:String::new(),
+            error:String::new(),
+            usage:Usage::default(),
+            edit,
+            workspace,
+            cancel:false,
+            pid:None,
+            exit_code:None,
+            changes:String::new()
+        });
+        self.event(format!("已将任务 #{id} 投递给 @{}", member.name));
+        id
+    }
+    pub fn memory(&mut self, kind:&str, text:String, source:&str, task:Option<u64>, cycle:Option<u64>, verification:&str) {
+        let id=self.id();
+        self.memories.push(Memory {
+            id,
+            kind:kind.into(),
+            text,
+            time:now(),
+            source:source.into(),
+            task,
+            cycle,
+            verification:verification.into()
+        });
+    }
+    pub fn get(&self, id:u64)->Result<&Job> {
+        self.jobs.iter().find(|j|j.id==id).context("任务不存在")
+    }
+    pub fn get_mut(&mut self, id:u64)->Result<&mut Job> {
+        self.jobs.iter_mut().find(|j|j.id==id).context("任务不存在")
+    }
+    pub fn current(&self)->Option<&Cycle> {
+        self.cycles.last().filter(|c|c.ended.is_none())
+    }
+    pub fn recover(&mut self) {
+        let mut interrupted=false;
+        for j in &mut self.jobs {
+            if j.status=="running" {
+                j.status="interrupted".into();
+                j.pid=None;
+                j.ended=Some(now());
+                j.error="上次运行中断，检查工作树和输出后可手动重试".into();
+                interrupted=true;
+            }
+        }
+        if interrupted || self.mode=="pausing" {
+            self.mode="paused".into();
+            self.event("恢复检查完成，已暂停派单");
+        }
+    }
+}
+const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
+#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub state:Arc<Mutex<State>>, db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+impl App {
+    pub fn open(cfg:Config, data:PathBuf)->Result<Self> {
+        ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");
+        let root=Path::new(&cfg.project_root).canonicalize().context("项目目录不存在")?;
+        ensure!(root.is_dir(), "项目路径不是目录");
+        ensure!(cfg.daily_reported_usd_limit.is_none_or(|v|v.is_finite() && v>0.0), "每日美元阈值应为正值或 null");
+        std::fs::create_dir_all(data.join("logs"))?;
+        let data=data.canonicalize()?;
+        ensure!(!data.starts_with(&root), "运行数据目录必须位于目标项目外，请设置 EVO_DATA_DIR");
+        let db=Database::create(data.join("state.redb"))?;
+        let tx=db.begin_write()?;
+        let mut state:State;
+        {
+            let mut table=tx.open_table(TABLE)?;
+            let recorded=table.get("root")?.map(|v|v.value().to_vec());
+            let path=root.to_string_lossy();
+            if let Some(previous)=recorded {
+                ensure!(previous==path.as_bytes(), "该数据目录已绑定其他项目");
+            }else {
+                table.insert("root", path.as_bytes())?;
+            }
+            state=match table.get("state")? {
+                Some(v)=>serde_json::from_slice(v.value())?,
+                None=>State::default()
+            };
+            state.recover();
+            state.revision=state.revision.wrapping_add(1);
+            table.insert("state", serde_json::to_vec(&state)?.as_slice())?;
+        }
+        tx.commit()?;
+        Ok(Self {
+            cfg:Arc::new(cfg),
+            state:Arc::new(Mutex::new(state)),
+            db:Arc::new(db),
+            root,
+            data,
+            http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent("EvoAgent/0.1").build()?
+        })
+    }
+    pub fn snapshot(&self)->State {self.state.lock().unwrap().clone()}
+    pub fn change<T>(&self, f:impl FnOnce(&mut State)->Result<T>)->Result<T> {
+        let mut lock=self.state.lock().unwrap();
+        let mut next=lock.clone();
+        let val=f(&mut next)?;
+        next.revision=next.revision.wrapping_add(1);
+        let tx=self.db.begin_write()?;
+        {
+            let mut table=tx.open_table(TABLE)?;
+            table.insert("state", serde_json::to_vec(&next)?.as_slice())?;
+        }
+        tx.commit()?;
+        *lock=next;
+        Ok(val)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn resolves_names_never_engine_aliases() {
+        let mut t=initial_team();
+        assert!(address("@Codex 工作", &t).is_err());
+        assert_eq!(address("@小羽　查资料 @阿澈", &t).unwrap().0.id, "worker-1");
+        t[1].name="Paper Fox".into();
+        assert!(address("@小羽 旧名", &t).is_err());
+        assert_eq!(address("@{paper fox} 开始", &t).unwrap().0.id, "worker-1");
+        assert!(address("@{paper fox}开始", &t).is_err());
+        assert!(validate_name("星野", &t, "worker-1").is_err());
+    }
+    #[test] fn crash_preserves_identity_and_queue() {
+        let mut s=State::default(); let worker=s.team[1].clone();
+        let id=s.job(&worker, "a".into(), "direct", None, None, false, None);
+        s.get_mut(id).unwrap().status="running".into();
+        s.job(&worker, "b".into(), "direct", None, None, false, None);
+        s.team[1].name="新名字".into(); s.recover();
+        assert_eq!(s.mode, "paused"); assert_eq!(s.jobs[0].status, "interrupted");
+        assert_eq!(s.jobs[1].status, "queued");
+        assert_eq!(s.jobs[1].member_id, s.team[1].id);
+        assert_eq!(s.jobs[1].addressed_as, "小羽");
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn failed_transactions_roll_back_and_saved_names_survive_reopen() -> Result<()> {
+        let scratch = std::env::temp_dir().join(format!(
+        "evo-store-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        let root = scratch.join("project");
+        std::fs::create_dir_all(&root)?;
+        let mut cfg: Config = serde_json::from_str(include_str!("../config.example.json"))?;
+        cfg.project_root = root.to_string_lossy().into_owned();
+        let path = scratch.join("data");
+        let app = App::open(cfg.clone(), path.clone())?;
+        let changed: Result<()> = app.change(|s| {
+            s.team[0].name = "discarded".into();
+            anyhow::bail!("intentional rollback")
+        });
+        assert!(changed.is_err());
+        assert_eq!(app.snapshot().team[0].name, "星野");
+        app.change(|s| {
+            s.team[0].name = "北斗".into();
+            s.memory("core", "first".into(), "operator", None, None, "confirmed");
+            Ok(())
+        })?;
+        drop(app);
+        let restored = App::open(cfg, path)?;
+        assert_eq!(restored.snapshot().team[0].name, "北斗");
+        assert_eq!(restored.snapshot().memories[0].text, "first");
+        drop(restored);
+        std::fs::remove_dir_all(scratch)?;
+        Ok(())
+    }
+}
