@@ -259,6 +259,11 @@ pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1
 #[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
+        Self::open_with_config(cfg, data, config_path, || Ok(()))
+    }
+
+    pub fn open_with_config(cfg: Config, data: PathBuf, config_path: PathBuf,
+            save_config: impl FnOnce() -> Result<()>) -> Result<Self> {
         ensure!((1..=32).contains(&cfg.max_parallel_tasks), "max_parallel_tasks 须为 1–32 的整数");
         ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");
         let root=Path::new(&cfg.project_root).canonicalize().context("项目目录不存在")?;
@@ -287,6 +292,8 @@ impl App {
             state.revision=state.revision.wrapping_add(1);
             table.insert("state", serde_json::to_vec(&state)?.as_slice())?;
         }
+        // An invalid project or a failed config write must leave the existing DB binding intact.
+        save_config()?;
         tx.commit()?;
         Ok(Self {
             cfg:Arc::new(cfg), config_path, config_lock:Arc::default(),

@@ -14,3 +14,10 @@
 .forum-post h3 {margin:0 0 .35rem}
 .forum-post a,.panel a {color:inherit;text-decoration:underline;text-underline-offset:.18em}
 .forum-content {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+
+.setup-page{display:grid;place-items:center;padding:24px}
+.setup-page .setup-panel{width:min(100%,520px);padding:clamp(24px,5vw,40px)}
+.setup-panel .inputs{display:grid;gap:12px}
+.setup-panel .copy{line-height:1.65}
+.setup-panel .error:empty{display:none}
+.setup-panel .primary{justify-self:start;margin-top:6px}

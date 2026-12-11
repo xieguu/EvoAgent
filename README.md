@@ -4,30 +4,28 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 
 ## 在 Windows 启动
 
-1. 在 Windows 10/11 完整解压，进入 `EvoAgent` 文件夹，双击 **`Start.bat`**。无需安装 Visual Studio、Visual C++ 构建工具或单独的 Windows SDK。
-2. 首次启动请保持联网。脚本会复用已有的 rustup，按需补齐 Rust GNU 工具链。若电脑没有 rustup，脚本会从 Rust 官网下载并校验安装器，将构建工具放在当前用户的 `%LOCALAPPDATA%\EvoAgentBuild` 下。接下来 Cargo 会下载项目依赖并编译；后续启动复用已有工具和构建结果。
-3. 首次启动时，按提示输入要管理的项目目录。启动器会根据 `config.example.json` 生成 `config.json`。已有配置会直接复用。
-4. 服务就绪后，默认浏览器会打开本机控制台 `http://127.0.0.1:47831/`。保留启动窗口即可继续调度；在窗口中按 Ctrl+C 可退出服务。
+1. 在 Windows 10/11 上完整解压，进入 `EvoAgent` 文件夹，双击 **`Start.bat`**。启动器会运行包内的本机服务，并用默认浏览器打开控制台。保持启动窗口开启。
+2. 首次使用时，在网页的 **打开项目** 中粘贴要管理的文件夹完整路径，点击 **进入控制台**。配置保存在 `config.json`，之后启动会直接进入上次的项目。已有配置和项目数据库可以继续使用。
+3. 在 **系统设置 → 团队成员** 配置职责和执行顺序，再到 **运行控制 → 消息调度** 发送任务。浏览器未自动打开时，请访问 [本机控制台](http://127.0.0.1:47831/)。回到启动窗口按 Ctrl+C 可退出服务。
 
-也可以在项目目录的 CMD 或 PowerShell 中运行以下命令。把示例路径换成实际目录，路径有空格时请保留双引号。
+从项目包目录的 PowerShell 启动，与双击效果相同：
 
-```bat
-.\Start.bat -ProjectRoot "D:\Projects\My Project"
+```powershell
+.\Start.bat
 ```
 
-只启动服务、自己打开网页：
+从命令行预填项目目录，或仅启动服务：
 
-```bat
+```powershell
+.\Start.bat -ProjectRoot "D:\Projects\My Project"
 .\Start.bat -NoBrowser
 ```
 
-两个参数可以组合使用。`-ProjectRoot` 在首次启动时指定项目；有配置时用于核对已绑定的目录。`EVO_CONFIG` 可指定其他配置文件的位置，其父目录须已存在。若启动窗口提示端口 47831 已被占用，请检查是否已有 EvoAgent 实例。
+两个参数可以组合。有配置时，`-ProjectRoot` 会核对已绑定的项目。`EVO_CONFIG` 可指定其他配置文件的位置，其父目录须已存在。`EVO_DATA_DIR` 可指定已有数据库目录。升级时请先关闭旧服务，将本包解压到新目录，沿用原配置和数据目录。
 
-从旧版升级时，将源码包解压到新目录，沿用原来的 `config.json` 或 `EVO_CONFIG` 路径，以及原有数据目录。直接从新目录运行 `Start.bat` 可以编译本版代码。
+日常启动无需安装 Rust 或运行编译命令。网页资源在 `web` 目录，修改 HTML、CSS、JavaScript 后刷新浏览器即可看到变化。`runtime` 目录内的服务负责本机 CLI 和任务数据库，请与网页一起保留。
 
-使用 Codex CLI 或 Claude Code 的成员，需要先在本机安装对应 CLI 并验证登录。使用 JavaScript 入口时，`node.exe` 也须在 PATH 中。编辑代码的任务需要一个至少有一次提交的 Git 仓库，只读任务可以使用普通目录。暂时不填统筹 API 也能进入控制台、管理成员和使用已配置的 CLI。
-
-手动构建时，可复制 `config.example.json` 为 `config.json`，填写 `project_root`，再从项目目录运行 `.\tools\cargo-gnu.bat run --release --bin evoagent`。后端和 Windows 进程管理用 Rust 编写，前端是本地 HTML、CSS 和 JavaScript，数据保存在 redb 中。
+使用 Codex 或 Claude 的成员，需要在本机安装并登录对应 CLI；绑定 JavaScript 入口时还需要 Node.js。只读任务可使用普通文件夹，编辑任务需要至少有一次提交的 Git 仓库。暂时不填统筹 API 也能进入控制台并向已配置的 CLI 成员直接投递。
 
 ## 给成员起名并投递
 
@@ -140,17 +138,12 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 
 ## 验收
 
+在已安装 Node.js 的 Windows 电脑上，从包目录运行以下命令。它使用随包服务与隔离的临时项目，检查网页首次启动、成员派单、三个 Codex 进程并行、暂停及重启恢复。运行前请关闭已有的 EvoAgent 服务，让测试独占本机端口。
+
 ```powershell
-.\tools\cargo-gnu.bat test
 .\tests\smoke.ps1
 ```
 
-Windows 联调脚本另外需要 Node.js。它启动本地模拟统筹接口和两个 CLI 协议替身，验证改名、拒收未知地址、带空格的名称、统筹派单、两种协议解析、Token 记录、改名时已排队的任务，三个独立 Codex 进程的同时运行、职位提示、分阶段交接、暂停收尾，以及服务被终止后的恢复。测试使用临时项目和独立数据库。开始前应关闭自己的 EvoAgent 实例，让测试独占本机端口 47831。
-
-此包以源码交付，首次启动时在本机编译 EXE。构建器为 Intel/AMD 64 位 Windows 选择 x86_64 GNU，为 32 位 Windows 和 Arm64 Windows 选择 i686 GNU。下载或编译失败时，窗口会显示具体错误，修复后可再次双击。
-
-同架构 Windows 间也可以使用便携副本。首次构建后，将 `target\<GNU 目标>\release\evoagent.exe`、`Start.bat` 和 `config.example.json` 放入同一个新文件夹。双击该文件夹中的 `Start.bat` 会直接运行同目录的 EXE，目标电脑无需安装 Rust 或其他构建工具。
-
-工具链参考 [Rust 官方 Windows 安装说明](https://rust-lang.github.io/rustup/installation/windows.html) 和 [官方安装器及 SHA-256 校验文件](https://rust-lang.github.io/rustup/installation/other.html)。
+修改 Rust 后端的开发者可以运行 `.\tools\cargo-gnu.bat test` 执行单元测试。日常使用的启动入口是 `Start.bat`。
 
 接口参数参考 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive)、[Claude Code CLI](https://code.claude.com/docs/en/cli-reference) 和 [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)。

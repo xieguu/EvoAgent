@@ -11,7 +11,6 @@ use axum::{extract::{DefaultBodyLimit, Path as RoutePath, Query, Request, State 
         self,
         Next
     }, response::{
-        Html,
         IntoResponse,
         Response
     }, routing::{
@@ -20,6 +19,8 @@ use axum::{extract::{DefaultBodyLimit, Path as RoutePath, Query, Request, State 
     }, Json, Router
 };
 use model::*;
+use std::sync::{Arc, Mutex, OnceLock};
+use tower::ServiceExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{env, fs, io::{Read, Seek, SeekFrom}, path::PathBuf};
@@ -57,17 +58,62 @@ async fn guard(req:Request, next:Next)->Response {
     headers.insert("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
     res
 }
-async fn index()->Html<&'static str> {Html(include_str!("../web/index.html"))}
-async fn assets(RoutePath(name):RoutePath<String>)->Response {
-    let (mime, bytes):(&str, &[u8])=match name.as_str() {
-        "style.css"=>("text/css; charset=utf-8", include_bytes!("../web/style.css")),
-        "icons.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/icons.js")),
-        "community.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/community.js")),
-        "app.js"=>("application/javascript; charset=utf-8", include_bytes!("../web/app.js")),
-        "art.webp"=>("image/webp", include_bytes!("../web/art.webp")),
-        _=>return StatusCode::NOT_FOUND.into_response(),
+struct WebHost {
+    config: PathBuf,
+    data: PathBuf,
+    api: OnceLock<Router>,
+    initializing: Mutex<()>,
+}
+
+impl WebHost {
+    fn initialize(&self, root: Option<&std::path::Path>) -> Result<()> {
+        let _guard = self.initializing.lock().unwrap();
+        ensure!(self.api.get().is_none(), "项目已启动，请刷新打开控制台");
+        let app = startup::open_project(&self.config, self.data.clone(), root)?;
+        if let Err(e) = moltbook::migrate_legacy(&app) { eprintln!("Moltbook 账号迁移待处理：{e:#}"); }
+        let router = project_api(app.clone());
+        self.api.set(router).map_err(|_| anyhow::anyhow!("项目已启动"))?;
+        tokio::spawn(engine::scheduler(app));
+        Ok(())
+    }
+}
+
+async fn web_file(name: &str, mime: &'static str) -> Response {
+    match tokio::fs::read(std::path::Path::new("web").join(name)).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "找不到网页文件，请完整解压项目包并从 EvoAgent 目录启动。").into_response(),
+    }
+}
+
+async fn index(Shared(host): Shared<Arc<WebHost>>) -> Response {
+    web_file(if host.api.get().is_some() { "index.html" } else { "setup.html" }, "text/html; charset=utf-8").await
+}
+async fn assets(RoutePath(name): RoutePath<String>) -> Response {
+    let mime = match name.as_str() {
+        "style.css" => "text/css; charset=utf-8",
+        "icons.js" | "community.js" | "app.js" | "setup.js" => "application/javascript; charset=utf-8",
+        "art.webp" => "image/webp",
+        _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    web_file(&name, mime).await
+}
+
+#[derive(Deserialize)]
+struct BindProject { project_root: String }
+
+async fn setup(Shared(host): Shared<Arc<WebHost>>, Json(input): Json<BindProject>) -> Reply {
+    let path = input.project_root.trim();
+    let path = path.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(path);
+    let root = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || host.initialize(Some(&root))).await.context("无法启动项目")??;
+    ack()
+}
+
+async fn dispatch(Shared(host): Shared<Arc<WebHost>>, request: Request) -> Response {
+    match host.api.get() {
+        Some(api) => api.clone().oneshot(request).await.unwrap_or_else(|never| match never {}),
+        None => (StatusCode::CONFLICT, Json(json!({"error":"请先在首页选择要管理的项目目录"}))).into_response(),
+    }
 }
 #[derive(Deserialize)]struct StateQuery {revision:Option<u64>}
 async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
@@ -244,24 +290,32 @@ async fn stream(Shared(app):Shared<App>, RoutePath(id):RoutePath<u64>)->Reply {
     }
     Ok(Json(json!({"events":events})))
 }
-async fn serve(launch: bool)->Result<()> {
-    let config_path=env::var_os("EVO_CONFIG").map(PathBuf::from).unwrap_or_else(||PathBuf::from("config.json"));
-    let project_root = env::var_os("EVO_START_ROOT").map(PathBuf::from);
-    let cfg = startup::load_config(&config_path, launch, project_root.as_deref())?;
-    let data=env::var_os("EVO_DATA_DIR").map(PathBuf::from).or_else(||env::var_os("LOCALAPPDATA").map(|s|PathBuf::from(s).join("EvoAgent"))).unwrap_or_else(||PathBuf::from("evo-data"));
-    let listener=tokio::net::TcpListener::bind("127.0.0.1:47831").await.context("端口 47831 已占用，检查是否已有实例")?;
-    let app=App::open(cfg, data, config_path.canonicalize()?)?;
-    if let Err(e) = moltbook::migrate_legacy(&app) { eprintln!("Moltbook 账号迁移待处理：{e:#}"); }
-    tokio::spawn(engine::scheduler(app.clone()));
-    let router=Router::new().route("/", get(index)).route("/assets/{name}", get(assets)).route("/api/state", get(state))
+fn project_api(app: App) -> Router {
+    Router::new().route("/api/state", get(state))
     .route("/api/messages", post(send)).route("/api/member", post(member)).route("/api/control", post(control))
     .route("/api/schedule", post(save_hours))
     .route("/api/moltbook/posts", get(moltbook::posts))
     .route("/api/moltbook/account", get(moltbook::account))
     .route("/api/moltbook/register", post(moltbook::register))
     .route("/api/moltbook/research", post(moltbook::settings))
-    .route("/api/memory", post(memory)).route("/api/log/{id}", get(stream)).layer(DefaultBodyLimit::max(65536))
-    .layer(middleware::from_fn(guard)).with_state(app);
+    .route("/api/memory", post(memory)).route("/api/log/{id}", get(stream)).with_state(app)
+}
+
+async fn serve(launch: bool) -> Result<()> {
+    let config = env::var_os("EVO_CONFIG").map(PathBuf::from).unwrap_or_else(|| "config.json".into());
+    let root = env::var_os("EVO_START_ROOT").filter(|_| launch).map(std::path::absolute).transpose()?;
+    let data = env::var_os("EVO_DATA_DIR").map(PathBuf::from)
+        .or_else(|| env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("EvoAgent")))
+        .unwrap_or_else(|| "evo-data".into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:47831").await
+        .context("端口 47831 已被占用。如果 EvoAgent 已经启动，请打开 http://127.0.0.1:47831/")?;
+    let host = Arc::new(WebHost { config, data, api: OnceLock::new(), initializing: Mutex::new(()) });
+    if host.config.try_exists()? || root.is_some() || !launch {
+        host.initialize(root.as_deref())?;
+    }
+    let router = Router::new().route("/", get(index)).route("/assets/{name}", get(assets))
+        .route("/api/setup", post(setup)).fallback(dispatch)
+        .layer(DefaultBodyLimit::max(65536)).layer(middleware::from_fn(guard)).with_state(host);
     println!("EvoAgent  http://127.0.0.1:47831");
     #[cfg(windows)]
     if launch && env::var_os("EVO_START_BROWSER").is_some() {

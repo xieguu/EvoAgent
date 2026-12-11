@@ -42,13 +42,5 @@ if not errorlevel 1 goto cargo
 if errorlevel 1 exit /b %errorlevel%
 
 :cargo
-if /i "%~1"=="launch" goto buildServer
 "%evoRustup%" run "%evoToolchain%" cargo %*
-exit /b %errorlevel%
-
-:buildServer
-"%evoRustup%" run "%evoToolchain%" cargo build --release --bin evoagent --target "%evoTarget%" --target-dir target
-if errorlevel 1 exit /b %errorlevel%
-rem Restore the caller's Rust environment before the service starts any project tasks.
-endlocal & "target\%evoTarget%\release\evoagent.exe" --launch
 exit /b %errorlevel%

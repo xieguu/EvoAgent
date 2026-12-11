@@ -35,11 +35,17 @@ exit /b 2
 
 :launch
 pushd "%~dp0" || exit /b 1
-if exist "evoagent.exe" (
-    ".\evoagent.exe" --launch
-) else (
-    call tools\cargo-gnu.bat launch
+set "evoService=runtime\win-x86\evoagent.exe"
+set "evoArch=%PROCESSOR_ARCHITECTURE%"
+if defined PROCESSOR_ARCHITEW6432 set "evoArch=%PROCESSOR_ARCHITEW6432%"
+if /i "%evoArch%"=="AMD64" set "evoService=runtime\win-x64\evoagent.exe"
+if not exist "%evoService%" (
+    echo The EvoAgent service is missing. Extract the complete ZIP and try again.
+    popd
+    if defined pauseOnError pause
+    exit /b 1
 )
+"%evoService%" --launch
 set "result=%errorlevel%"
 popd
 if not "%result%"=="0" if defined pauseOnError pause
