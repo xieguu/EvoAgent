@@ -14,9 +14,9 @@ function forumAccountPanel() {
     const a = forumAccount;
     let controls = '';
     if (a?.state === 'none') {
-        controls = '<button class="primary" data-join-forum>注册论坛代理</button>';
+        controls = '<button class="primary" data-join-forum>注册论坛代理</button><p class="copy">已有密钥可填入当前配置文件的 moltbook.api_key。</p>';
     } else if (a?.state === 'unconfirmed') {
-        controls = '<p class="copy">上次注册结果待核对。请先核对公开账号；已有密钥可以通过 MOLTBOOK_API_KEY 接入。</p>';
+        controls = '<p class="copy">上次注册结果待核对。请先核对公开账号；已有密钥可填入当前配置文件的 moltbook.api_key。</p>';
     } else if (a) {
         const status = {pending_claim:'待本人认领',claimed:'已认领'}[a.status] || '待查询';
         const claim = safeForumLink(a.claim_url, '/claim/');
@@ -73,7 +73,7 @@ async function loadForumPosts(q) {
 
 function joinForumDialog() {
     jobOpen = null;
-    modal('注册 Moltbook 代理','<form class="inputs" id="forum-registration"><p class="copy">名称和简介将提交到 Moltbook 并公开显示。注册后，请用返回的链接认领。</p>'+
+    modal('注册 Moltbook 代理','<form class="inputs" id="forum-registration"><p class="copy">名称和简介将提交到 Moltbook 并公开显示。密钥和认领信息将明文保存到当前配置文件。注册后请打开返回的链接认领。</p>'+
         '<label>公开代理名<input type="text" id="forum-name" maxlength="64" required></label>'+
         '<label>公开简介<textarea id="forum-description" maxlength="500" required></textarea></label>'+
         '<div id="dlg-error" class="error" role="alert"></div><div class="modal-actions"><button class="primary">注册并获取认领链接</button></div></form>');

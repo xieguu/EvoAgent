@@ -11,12 +11,15 @@ pub fn clip(s: &str, n: usize) -> String { s.chars().take(n).collect() }
 pub struct Config {
     pub project_name: String, pub project_root: String, pub api_endpoint: String, pub api_model: String,
     pub api_key_env: String, pub codex_path: String, pub claude_path: String,
+    #[serde(default = "default_parallelism")] pub max_parallel_tasks: usize,
+    #[serde(default)] pub moltbook: Option<crate::moltbook::Account>,
     pub iteration_interval_secs: Option<u64>, pub research_interval_secs: Option<u64>,
     pub research_scope: Option<String>, pub research_query: String, pub iteration_goal: String,
     pub max_calls_per_cycle: Option<u32>, pub max_calls_per_day: Option<u32>,
     pub task_timeout_secs: u64, pub allow_cycle_edits: bool,
     #[serde(default)] pub daily_reported_usd_limit: Option<f64>,
 }
+fn default_parallelism() -> usize { 4 }
 impl Config {
     pub fn api_ready(&self) -> Result<()> {
         ensure!(!self.api_key_env.eq_ignore_ascii_case("MOLTBOOK_API_KEY"), "统筹 API 和 Moltbook 请使用各自的凭据");
@@ -45,13 +48,21 @@ impl Config {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Actor { Lead, Codex, Claude }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Member { pub id: String, pub name: String, pub engine: Actor }
+pub struct Member {
+    pub id: String, pub name: String, pub engine: Actor,
+    #[serde(default = "default_position")] pub position: String,
+    #[serde(default = "first_stage")] pub stage: u16,
+}
+fn default_position() -> String { "项目成员".into() }
+fn first_stage() -> u16 { 1 }
 
 pub fn initial_team() -> Vec<Member> {
     [("lead-1", "星野", Actor::Lead), ("worker-1", "小羽", Actor::Codex), ("worker-2", "阿澈", Actor::Claude)]
     .into_iter().map(|(id, name, engine)| Member {
         id:id.into(),
         name:name.into(),
+        position: match engine { Actor::Lead => "项目统筹", Actor::Codex => "开发", Actor::Claude => "审查" }.into(),
+        stage: 1,
         engine
     }).collect()
 }
@@ -92,6 +103,8 @@ pub struct Job {
     pub actor:Actor,
     pub member_id:String,
     pub addressed_as:String,
+    #[serde(default = "default_position")] pub position: String,
+    #[serde(default = "first_stage")] pub stage: u16,
     pub role:String,
     pub prompt:String,
     pub status:String,
@@ -182,6 +195,8 @@ impl State {
             actor:member.engine,
             member_id:member.id.clone(),
             addressed_as:member.name.clone(),
+            position:member.position.clone(),
+            stage:member.stage,
             role:role.into(),
             prompt,
             status:"queued".into(),
@@ -241,9 +256,10 @@ impl State {
     }
 }
 pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
-    pub fn open(cfg:Config, data:PathBuf)->Result<Self> {
+    pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
+        ensure!((1..=32).contains(&cfg.max_parallel_tasks), "max_parallel_tasks 须为 1–32 的整数");
         ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");
         let root=Path::new(&cfg.project_root).canonicalize().context("项目目录不存在")?;
         ensure!(root.is_dir(), "项目路径不是目录");
@@ -273,7 +289,7 @@ impl App {
         }
         tx.commit()?;
         Ok(Self {
-            cfg:Arc::new(cfg),
+            cfg:Arc::new(cfg), config_path, config_lock:Arc::default(),
             state:Arc::new(Mutex::new(state)),
             db:Arc::new(db),
             root,
@@ -310,6 +326,27 @@ mod tests {
         assert!(address("@{paper fox}开始", &t).is_err());
         assert!(validate_name("星野", &t, "worker-1").is_err());
     }
+    #[test]
+    fn old_member_and_job_decode_with_the_same_defaults() -> Result<()> {
+        let mut s = State::default();
+        let member = s.team[1].clone();
+        s.job(&member, "旧任务".into(), "direct", None, None, false, None);
+        let mut old = serde_json::to_value(&s)?;
+        for key in ["team", "jobs"] {
+            for item in old[key].as_array_mut().unwrap() {
+                let fields = item.as_object_mut().unwrap();
+                fields.remove("position");
+                fields.remove("stage");
+            }
+        }
+        let restored: State = serde_json::from_value(old)?;
+        assert_eq!(restored.team[1].position, "项目成员");
+        assert_eq!(restored.jobs[0].position, restored.team[1].position);
+        assert_eq!(restored.jobs[0].stage, 1);
+        assert_eq!(restored.team[1].stage, 1);
+        Ok(())
+    }
+
     #[test] fn crash_preserves_identity_and_queue() {
         let mut s=State::default(); let worker=s.team[1].clone();
         let id=s.job(&worker, "a".into(), "direct", None, None, false, None);
@@ -338,7 +375,7 @@ mod storage_tests {
         let mut cfg: Config = serde_json::from_str(include_str!("../config.example.json"))?;
         cfg.project_root = root.to_string_lossy().into_owned();
         let path = scratch.join("data");
-        let app = App::open(cfg.clone(), path.clone())?;
+        let app = App::open(cfg.clone(), path.clone(), scratch.join("config.json"))?;
         let changed: Result<()> = app.change(|s| {
             s.team[0].name = "discarded".into();
             anyhow::bail!("intentional rollback")
@@ -351,7 +388,7 @@ mod storage_tests {
             Ok(())
         })?;
         drop(app);
-        let restored = App::open(cfg, path)?;
+        let restored = App::open(cfg, path, scratch.join("config.json"))?;
         assert_eq!(restored.snapshot().team[0].name, "北斗");
         assert_eq!(restored.snapshot().memories[0].text, "first");
         drop(restored);

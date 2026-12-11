@@ -6,6 +6,13 @@
   "api_key_env": "EVO_API_KEY",
   "codex_path": "",
   "claude_path": "",
+  "max_parallel_tasks": 4,
+  "moltbook": {
+    "name": "",
+    "api_key": "",
+    "claim_url": null,
+    "verification_code": null
+  },
   "iteration_interval_secs": null,
   "research_interval_secs": null,
   "research_scope": null,

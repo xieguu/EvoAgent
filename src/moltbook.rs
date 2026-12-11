@@ -1,67 +1,118 @@
 use crate::{model::{clip, App, TABLE}, Reply};
 use anyhow::{bail, ensure, Context, Result};
 use axum::{extract::{Query, State}, Json};
-use redb::ReadableTable;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{fs, io::Write, path::Path, time::Duration};
 
 const API: &str = "https://www.moltbook.com/api/v1";
 const ROW: &str = "moltbook_account_v1";
 
-#[derive(Default, Serialize, Deserialize)]
-struct Account {
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Account {
     name: String,
     api_key: Option<String>,
     claim_url: Option<String>,
     verification_code: Option<String>,
 }
 
-// The private database row is never included in the scheduler state or its JSON export.
+impl Account {
+    fn key(&self) -> Option<&str> {
+        self.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+}
+
+// Only used to import the previous version's private redb row.
 #[cfg(windows)]
-fn credential_blob(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+fn decode_legacy(bytes: &[u8]) -> Result<Account> {
     use std::ptr::null_mut;
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::{
-        CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+        CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
     }};
-    let mut input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into()?, pbData: bytes.as_ptr() as *mut u8 };
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len().try_into()?, pbData: bytes.as_ptr() as *mut u8 };
     let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
-    // DPAPI owns the output until LocalFree. The input remains live through both calls.
     unsafe {
-        let ok = if encrypt {
-            CryptProtectData(&mut input, null_mut(), null_mut(), null_mut(), null_mut(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-        } else {
-            CryptUnprotectData(&mut input, null_mut(), null_mut(), null_mut(), null_mut(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-        };
-        if ok == 0 { return Err(std::io::Error::last_os_error()).context("Windows 账户凭据保护失败"); }
-        let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        if CryptUnprotectData(&input, null_mut(), null_mut(), null_mut(), null_mut(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) == 0 {
+            return Err(std::io::Error::last_os_error()).context("请使用原 Windows 用户迁移旧账号，或在配置中填写已有密钥");
+        }
+        let account = serde_json::from_slice(std::slice::from_raw_parts(out.pbData, out.cbData as usize));
         LocalFree(out.pbData.cast());
-        Ok(result)
+        Ok(account?)
     }
 }
 #[cfg(not(windows))]
-fn credential_blob(_: &[u8], _: bool) -> Result<Vec<u8>> { bail!("本机账号注册和凭据读取需要 Windows") }
+fn decode_legacy(_: &[u8]) -> Result<Account> { bail!("请使用原 Windows 用户迁移旧账号，或在配置中填写已有密钥") }
 
-fn stored(app: &App) -> Result<Option<Account>> {
-    let tx = app.db.begin_read()?;
-    let t = tx.open_table(TABLE)?;
-    let Some(row) = t.get(ROW)? else { return Ok(None) };
-    Ok(Some(serde_json::from_slice(&credential_blob(row.value(), false)?)?))
+fn document(path: &Path) -> Result<Value> {
+    let text = fs::read_to_string(path).context("读取当前项目配置失败")?;
+    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("无法解析当前项目配置")?;
+    ensure!(doc.is_object(), "项目配置须为 JSON 对象");
+    Ok(doc)
 }
 
-fn store(app: &App, record: Option<&Account>, reserve: bool) -> Result<()> {
-    let tx = app.db.begin_write()?;
-    {
-        let mut t = tx.open_table(TABLE)?;
-        if reserve { ensure!(t.get(ROW)?.is_none(), "该项目已有账号或正在注册，请查看账号状态"); }
-        if let Some(record) = record {
-            let bytes = credential_blob(&serde_json::to_vec(record)?, true)?;
-            t.insert(ROW, bytes.as_slice())?;
-        } else { t.remove(ROW)?; }
-    }
-    tx.commit()?;
+fn configured(doc: &Value) -> Result<Option<Account>> {
+    let local: Option<Account> = serde_json::from_value(doc["moltbook"].clone())
+        .map_err(|_| anyhow::anyhow!("请检查配置文件中的 moltbook 账号字段"))?;
+    Ok(local.filter(|a| !a.name.is_empty() || a.key().is_some() || a.claim_url.is_some() || a.verification_code.is_some()))
+}
+
+fn write_account(path: &Path, mut doc: Value, account: Option<&Account>) -> Result<()> {
+    doc["moltbook"] = serde_json::to_value(account)?;
+    let dir = path.parent().context("配置文件目录不存在")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut tmp, &doc)?;
+    writeln!(tmp)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).context("无法替换项目配置文件")?;
     Ok(())
+}
+
+fn import_account(app: &App, doc: Value) -> Result<Option<Account>> {
+    let local = configured(&doc)?;
+    let tx = app.db.begin_read()?;
+    let t = tx.open_table(TABLE)?;
+    let Some(row) = t.get(ROW)? else { return Ok(local) };
+    let legacy = match decode_legacy(row.value()) {
+        Ok(account) => account,
+        Err(_) if local.is_some() => return Ok(local),
+        Err(e) => return Err(e),
+    };
+    match &local {
+        Some(current) if current != &legacy => return Ok(local),
+        None => write_account(&app.config_path, doc, Some(&legacy))?,
+        _ => {}
+    }
+    // After a crash between the file replacement and this commit, the next import is idempotent.
+    let tx = app.db.begin_write()?;
+    { tx.open_table(TABLE)?.remove(ROW)?; }
+    tx.commit()?;
+    Ok(Some(legacy))
+}
+
+pub fn migrate_legacy(app: &App) -> Result<()> {
+    let _guard = app.config_lock.lock().unwrap();
+    import_account(app, document(&app.config_path)?)?;
+    Ok(())
+}
+
+fn stored(app: &App) -> Result<Option<Account>> {
+    let _guard = app.config_lock.lock().unwrap();
+    let doc = document(&app.config_path)?;
+    if let Some(local) = configured(&doc)? { return Ok(Some(local)); }
+    import_account(app, doc)
+}
+
+fn update_account(app: &App, expected: Option<&Account>, next: Option<&Account>) -> Result<()> {
+    let _guard = app.config_lock.lock().unwrap();
+    let doc = document(&app.config_path)?;
+    let current = configured(&doc)?;
+    ensure!(current.as_ref() == expected, "账号配置已更改或正在注册，请查看账号状态");
+    if expected.is_none() {
+        ensure!(import_account(app, doc.clone())?.is_none(), "该项目已有 Moltbook 账号");
+    }
+    write_account(&app.config_path, doc, next)
 }
 
 fn env_key() -> Option<String> {
@@ -100,32 +151,34 @@ fn claim_link(s: &str) -> Option<String> {
 pub struct Registration { name: String, description: String }
 
 pub async fn register(State(app): State<App>, Json(input): Json<Registration>) -> Reply {
-    Ok(Json(register_local(&app, input).await?))
+    if env_key().is_some() { return Err(anyhow::anyhow!("已配置 MOLTBOOK_API_KEY，请查看现有账号状态").into()); }
+    Ok(Json(register_at(&app, input, &format!("{API}/agents/register")).await?))
 }
 
-async fn register_local(app: &App, input: Registration) -> Result<Value> {
-    ensure!(env_key().is_none(), "已配置 MOLTBOOK_API_KEY，请查看现有账号状态");
+
+async fn register_at(app: &App, input: Registration, url: &str) -> Result<Value> {
     let name = input.name.trim();
     let description = input.description.trim();
     ensure!(!name.is_empty() && name.chars().count() <= 64 && !description.is_empty() && description.chars().count() <= 500,
         "请填写公开的代理名和简介");
-    let mut acct = Account { name: name.into(), ..Default::default() };
+    let pending = Account { name: name.into(), ..Default::default() };
     // Reserve before the network call; a timeout or crash must not create a second account.
-    store(app, Some(&acct), true)?;
-    let res = app.http.post(format!("{API}/agents/register"))
+    update_account(app, None, Some(&pending))?;
+    let mut acct = pending.clone();
+    let res = app.http.post(url)
         .json(&json!({"name":name,"description":description})).timeout(Duration::from_secs(20))
         .send().await;
     let res = match res {
         Ok(res) => res,
         Err(e) if e.is_connect() => {
-            store(app, None, false)?;
+            update_account(app, Some(&pending), None)?;
             return Err(e).context("未能连接 Moltbook，请检查网络后重试");
         }
         Err(e) => return Err(e).context("注册结果未知，请先核对论坛账号，避免重复注册"),
     };
     if matches!(res.status().as_u16(), 400 | 401 | 403 | 409 | 422 | 429) {
         let status = res.status();
-        store(app, None, false)?;
+        update_account(app, Some(&pending), None)?;
         bail!("论坛未接受注册（HTTP {}），请检查名字是否可用或稍后再试", status.as_u16());
     }
     let result = body(res).await?;
@@ -133,29 +186,31 @@ async fn register_local(app: &App, input: Registration) -> Result<Value> {
     acct.api_key = Some(agent["api_key"].as_str().filter(|s| !s.is_empty()).context("论坛没有返回密钥，请核对注册结果")?.into());
     acct.claim_url = agent["claim_url"].as_str().and_then(claim_link);
     acct.verification_code = agent["verification_code"].as_str().map(String::from);
-    store(app, Some(&acct), false).context("注册已提交，无法保存返回的凭据，请核对本机存储")?;
+    update_account(app, Some(&pending), Some(&acct)).context("注册已提交，无法保存返回的凭据，请核对本机存储")?;
     Ok(public_account(Some(&acct), false, None))
 }
 
 fn public_account(local: Option<&Account>, external: bool, status: Option<&str>) -> Value {
     let state = match (external, local) {
         (true, _) => "configured",
-        (_, Some(a)) if a.api_key.is_some() => "registered",
+        (_, Some(a)) if a.key().is_some() && a.name.is_empty() => "configured",
+        (_, Some(a)) if a.key().is_some() => "registered",
         (_, Some(_)) => "unconfirmed",
         _ => "none",
     };
     let local = if external { None } else { local };
     json!({"state":state, "name":local.map(|a| &a.name), "status":status,
-        "claim_url":local.and_then(|a| a.claim_url.as_deref()),
+        "claim_url":local.and_then(|a| a.claim_url.as_deref()).and_then(claim_link),
         "verification_code":local.and_then(|a| a.verification_code.as_deref())})
 }
 
 #[derive(Deserialize)]
 pub struct AccountQuery { #[serde(default)] check: bool }
 pub async fn account(State(app): State<App>, Query(q): Query<AccountQuery>) -> Reply {
-    let external = env_key();
-    let local = if external.is_some() { None } else { stored(&app)? };
-    let key = external.as_deref().or_else(|| local.as_ref().and_then(|a| a.api_key.as_deref()));
+    let local = stored(&app)?;
+    let file_key = local.as_ref().and_then(Account::key);
+    let external = if file_key.is_none() { env_key() } else { None };
+    let key = file_key.or(external.as_deref());
     let value = if q.check && key.is_some() {
         Some(read(app.http.get(format!("{API}/agents/status")), key).await?)
     } else { None };
@@ -164,7 +219,8 @@ pub async fn account(State(app): State<App>, Query(q): Query<AccountQuery>) -> R
 
 async fn fetch_posts(app: &App, query: &str, limit: usize) -> Result<Vec<Value>> {
     ensure!(query.chars().count() <= 500, "论坛搜索词最多 500 字");
-    let key = match env_key() { Some(v) => Some(v), None => stored(app)?.and_then(|a| a.api_key) };
+    let local = stored(app)?;
+    let key = local.as_ref().and_then(Account::key).map(String::from).or_else(env_key);
     let (req, field) = if query.is_empty() {
         (app.http.get(format!("{API}/posts")).query(&[("sort","new")]), "posts")
     } else {
@@ -202,13 +258,77 @@ pub async fn settings(State(app): State<App>, Json(input): Json<ResearchSetting>
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture() -> Result<(tempfile::TempDir, App)> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("project");
+        fs::create_dir(&root)?;
+        let file = dir.path().join("custom.json");
+        let mut doc: Value = serde_json::from_str(include_str!("../config.example.json"))?;
+        doc["project_root"] = json!(root);
+        doc["unrelated_setting"] = json!({"keep":true});
+        fs::write(&file, format!("\u{feff}{}", serde_json::to_string(&doc)?))?;
+        let app = App::open(serde_json::from_value(doc)?, dir.path().join("data"), file)?;
+        Ok((dir, app))
+    }
+
+    #[tokio::test]
+    async fn registration_writes_plain_config_once_and_survives_restart() -> Result<()> {
+        use axum::{routing::post, Router};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let (dir, app) = fixture()?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let router = Router::new().route("/", post(move || async move {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Json(json!({"agent":{"api_key":"test-key","claim_url":"https://www.moltbook.com/claim/test","verification_code":"abc"}}))
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let input = || Registration { name:"fixture".into(), description:"local test".into() };
+        let (first, second) = tokio::join!(register_at(&app,input(),&url), register_at(&app,input(),&url));
+        server.abort();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_ne!(first.is_ok(), second.is_ok());
+        let public = first.or(second)?;
+        assert_eq!(public["state"], "registered");
+        assert!(!public.to_string().contains("test-key"));
+        let doc = document(&app.config_path)?;
+        assert_eq!(doc["moltbook"]["api_key"], "test-key");
+        assert_eq!(doc["moltbook"]["verification_code"], "abc");
+        assert_eq!(doc["unrelated_setting"]["keep"], true);
+        let data = app.data.clone();
+        drop(app);
+        let restored = App::open(serde_json::from_value(doc)?, data, dir.path().join("custom.json"))?;
+        assert_eq!(stored(&restored)?.unwrap().claim_url.as_deref(), Some("https://www.moltbook.com/claim/test"));
+        assert!(restored.db.begin_read()?.open_table(TABLE)?.get(ROW)?.is_none());
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
-    fn windows_credentials_round_trip() -> Result<()> {
-        let clear = b"EvoAgent local credential fixture";
-        let sealed = credential_blob(clear, true)?;
-        assert_ne!(sealed.as_slice(), clear);
-        assert_eq!(credential_blob(&sealed, false)?.as_slice(), clear);
+    fn legacy_account_is_imported_before_removing_database_row() -> Result<()> {
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::{
+            CryptProtectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+        }};
+        let (_dir, app) = fixture()?;
+        let mut data = serde_json::to_vec(&json!({"name":"legacy","api_key":"old-key","verification_code":"old-code"}))?;
+        let input = CRYPT_INTEGER_BLOB { cbData:data.len().try_into()?, pbData:data.as_mut_ptr() };
+        let mut out = CRYPT_INTEGER_BLOB { cbData:0,pbData:null_mut() };
+        let bytes = unsafe {
+            ensure!(CryptProtectData(&input, null(), null(), null_mut(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) != 0, "fixture DPAPI");
+            let sealed = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+            LocalFree(out.pbData.cast());
+            sealed
+        };
+        let tx = app.db.begin_write()?;
+        { tx.open_table(TABLE)?.insert(ROW, bytes.as_slice())?; }
+        tx.commit()?;
+        migrate_legacy(&app)?;
+        migrate_legacy(&app)?;
+        assert_eq!(document(&app.config_path)?["moltbook"]["api_key"], "old-key");
+        assert!(app.db.begin_read()?.open_table(TABLE)?.get(ROW)?.is_none());
         Ok(())
     }
 

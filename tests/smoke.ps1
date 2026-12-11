@@ -70,6 +70,8 @@ try {
     $s=(Api 'state' $null).state
     Assert-That ((@($s.jobs|Where-Object output -eq 'fixture codex reply')[0]).usage.cached -eq 2) 'Codex 用量异常'
     Assert-That ((@($s.jobs|Where-Object output -eq 'fixture claude reply')[0]).usage.input -eq 7) 'Claude 缓存用量异常'
+    & $Node (Join-Path $PSScriptRoot 'parallel.cjs')
+    if($LASTEXITCODE -ne 0){throw '多 Codex 并发和阶段交接测试失败'}
     $null=Api 'control' @{action='pause'}
     $old=Api 'messages' @{message='@{Blue Fox} queued before rename'}
     $null=Api 'member' @{id='worker-1';name='雨灯'}
