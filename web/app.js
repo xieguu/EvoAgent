@@ -146,6 +146,8 @@ document.addEventListener('click',async ev=>{
 document.addEventListener('input',e=>{switch(e.target.id){case'forum-term':forumDraft=e.target.value;break;case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
 document.addEventListener('change',async e=>{
     if(e.target.id==='member-engine'){methodFields();return;}
+    if(e.target.id==='call-protocol'){normalizeAddress(false);return;}
+    if(e.target.id==='call-endpoint'){normalizeAddress(true);return;}
     if(e.target.id==='forum-research'){
         e.target.disabled=true;
         try{await request('moltbook/research',{enabled:e.target.checked});await refresh(true);}
@@ -184,3 +186,5 @@ document.addEventListener('submit',async e=>{
 $('close').innerHTML=ico('close');$('dialog').addEventListener('close',()=>{jobOpen=null});document.querySelector('[data-icon="grid"]').innerHTML=ico('grid');
 window.addEventListener('hashchange',()=>{const p=location.hash.slice(1);if(pages.some(x=>x[0]===p)&&page!==p)navigate(p)});
 refresh(true);setInterval(()=>{if(demo)demoTick();refresh();},1200);
+
+document.addEventListener('input',e=>{if(e.target.id==='call-endpoint')showEndpoint();});

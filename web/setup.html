@@ -13,7 +13,8 @@
         <header class="projecthead"><span class="landscape" aria-hidden="true"></span><div><h1>打开项目</h1><p>EvoAgent 本机控制台</p></div></header>
         <form id="setup-form" class="inputs">
             <label for="project-root">项目文件夹的完整路径</label>
-            <input type="text" id="project-root" required autofocus placeholder="D:\Projects\我的项目" aria-describedby="root-hint setup-error">
+            <input type="text" id="project-root" list="known-projects" required autofocus placeholder="D:\Projects\我的项目" aria-describedby="root-hint setup-error">
+            <datalist id="known-projects"></datalist>
             <p id="root-hint" class="copy">在文件资源管理器中打开要交给成员处理的文件夹，复制地址栏中的路径。下次启动会直接打开这个项目。</p>
             <p id="setup-error" role="alert" class="error"></p>
             <button class="primary" type="submit">进入控制台</button>

@@ -21,8 +21,8 @@ pub(crate) fn usage(v:&Value)->Usage {
     Usage {
         input:u["prompt_tokens"].as_u64().or(u["input_tokens"].as_u64()),
         output:u["completion_tokens"].as_u64().or(u["output_tokens"].as_u64()),
-        cached:u["prompt_tokens_details"]["cached_tokens"].as_u64().or(u["cached_input_tokens"].as_u64()).or(u["cache_read_input_tokens"].as_u64()),
-        reasoning:u["completion_tokens_details"]["reasoning_tokens"].as_u64().or(u["reasoning_output_tokens"].as_u64()),
+        cached:u["prompt_tokens_details"]["cached_tokens"].as_u64().or(u["input_tokens_details"]["cached_tokens"].as_u64()).or(u["cached_input_tokens"].as_u64()).or(u["cache_read_input_tokens"].as_u64()),
+        reasoning:u["completion_tokens_details"]["reasoning_tokens"].as_u64().or(u["output_tokens_details"]["reasoning_tokens"].as_u64()).or(u["reasoning_output_tokens"].as_u64()),
         usd:v["total_cost_usd"].as_f64().or(u["cost_usd"].as_f64()), model:v["model"].as_str().map(String::from)
     }
 }
@@ -310,7 +310,7 @@ pub fn new_cycle(s:&mut State, app:&App, phase:&str)->Result<()> {
     ensure!(s.current().is_none(), "当前周期尚未结束");
     ensure!(matches!(phase, "iteration"|"research"), "无效阶段");
     let lead=s.team.iter().find(|m|m.id==LEAD_ID).context("缺少统筹成员")?.clone();
-    process::ready(&app.config(),lead.engine,&lead.profile)?;
+    app.ready(&lead)?;
     let id=s.id();
     s.cycles.push(Cycle {
         id,

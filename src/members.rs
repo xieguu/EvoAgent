@@ -116,8 +116,16 @@ pub async fn save(Shared(app):Shared<App>,Json(req):Json<Input>)->Reply {
         ensure!((1..=999).contains(&stage),"执行顺序须为 1–999 的整数");
         let previous=old.as_ref().map(|m|&m.profile);
         let mut profile=req.profile.clone().or_else(||previous.cloned()).unwrap_or_default();
-        profile.credential=previous.filter(|p|p.endpoint==profile.endpoint && !req.clear_key).and_then(|p|p.credential);
-        if actor==Actor::Api {profile.entry.clear();}
+        profile.credential=None;
+        if actor==Actor::Api {
+            profile.entry.clear();
+            let resolved=app.defaults.effective(&app.config(),actor,&profile);
+            profile.credential=previous.filter(|p|!req.clear_key && crate::wire::same_service(&p.endpoint,&resolved.endpoint)).and_then(|p|p.credential);
+            // Pin stored keys to a concrete service even when the address was inherited.
+            if profile.credential.is_some() || req.api_key.as_deref().is_some_and(|v|!v.trim().is_empty()) {
+                profile.endpoint=resolved.endpoint;
+            }
+        }
         profile.validate(actor)?;
         if let Some(token)=req.api_key.as_deref().map(str::trim).filter(|s|!s.is_empty()) {
             ensure!(actor==Actor::Api && token.len()<=8192 && !token.chars().any(char::is_control),"API 密钥无效");

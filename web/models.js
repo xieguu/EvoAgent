@@ -5,7 +5,7 @@ function inputField(id,title,value='',attrs=''){
 function settingsPage(){
     const c=db.settings;
     const members=orderedTeam(db.state.team).map(m=>'<div class="setting member-setting"><div><strong>'+esc(mention(m.name))+
-        '</strong><div class="meta">'+esc(memberInfo(m))+' · '+esc(label[m.engine])+' · '+esc(m.profile.model||'默认模型')+
+        '</strong><div class="meta">'+esc(memberInfo(m))+' · '+esc(label[m.engine])+' · '+esc(effectiveMethod(m.engine,m.profile).model||'CLI 默认模型')+
         '</div></div><div class="actions"><button class="outline" data-rename="'+esc(m.id)+'">编辑成员</button>'+
         '<button class="outline" data-probe="'+esc(m.id)+'">测试响应</button></div></div>').join('');
     return pageHead('系统设置','统筹与执行成员都可以单独设置模型和调用方式。')+
@@ -17,27 +17,68 @@ function settingsPage(){
         scheduleRow()+settingRow('迭代目标',c.iteration_goal||'待设置')+settingRow('探索关键词',c.research_query||'待设置')+
         settingRow('每周期 / 每日派单上限',(c.cycle_cap??'未设置')+' / '+(c.day_cap??'未设置'))+'</section></div>';
 }
+const protocols={chat:['Chat Completions','/chat/completions'],responses:['Responses','/responses'],anthropic:['Anthropic Messages','/messages']};
+function apiAddress(raw){
+    const url=new URL(raw.trim());
+    if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw Error('请输入不含密钥和查询串的基础 URL');
+    let path=url.pathname.replace(/\/+$/,'');
+    for(const [name,[,suffix]] of Object.entries(protocols)){
+        if(path.endsWith(suffix))return {base:url.origin+path.slice(0,-suffix.length),protocol:name};
+    }
+    return {base:url.origin+(path||'/v1'),protocol:null};
+}
+function effectiveMethod(method,raw={}){
+    const d=(method==='Api'?db.defaults.api:method==='Codex'?db.defaults.codex:{});
+    const p={...raw};
+    for(const k of ['entry','model','provider','effort','endpoint'])if(!p[k])p[k]=d[k]||'';
+    if(method==='Api'){
+        let inferred;try{const a=apiAddress(p.endpoint);inferred=a.protocol;p.endpoint=a.base;}catch{}
+        let local=false;try{local=p.endpoint===apiAddress(d.endpoint).base;}catch{}
+        p.protocol=raw.protocol||inferred||(local?d.protocol:'chat')||'chat';
+    }
+    return p;
+}
+function showEndpoint(){
+    const node=$('wire-preview');if(!node)return;
+    try{const a=apiAddress($('call-endpoint').value);node.textContent='请求地址　'+a.base+protocols[$('call-protocol').value][1];}
+    catch{node.textContent='请填写完整的 http(s) 基础 URL';}
+}
+function normalizeAddress(infer){
+    try{const a=apiAddress($('call-endpoint').value);if(infer&&a.protocol)$('call-protocol').value=a.protocol;$('call-endpoint').value=a.base;}catch{}
+    showEndpoint();
+}
+let methodDrafts={},activeMethod=null;
 function editMember(id){
-    const m=getMember(id),p=m?.profile||{};
+    const m=getMember(id),initial=m?.engine||'Codex',p=effectiveMethod(initial,m?.profile||{});
+    methodDrafts={};methodDrafts[initial]=p;activeMethod=null;
     const method='<label>调用方式<select id="member-engine">'+methods.map(k=>'<option value="'+k+'" '+(k===m?.engine?'selected':'')+'>'+esc(label[k])+'</option>').join('')+'</select></label>';
     const stage=m?.id==='lead-1'?'<p class="meta">统筹负责规划、派单和汇总。</p>':inputField('member-stage','执行顺序',m?.stage??1,'type="number" min="1" max="999" required');
     modal(m?'编辑成员':'添加成员','<form class="inputs" id="member-form" data-id="'+esc(id||'')+'">'+
-        inputField('member-name','成员名称',m?.name,'required maxlength="64"')+inputField('member-position','职位 / 职责',m?.position,'required maxlength="80"')+stage+method+
+        inputField('member-name','成员名称',m?.name,'required maxlength="64"')+inputField('member-position','职位 / 职责',m?.position||'项目成员','required maxlength="80"')+stage+method+
         '<div data-for="Codex Claude Agy">'+inputField('call-entry','调用入口',p.entry,'placeholder="自动识别，或填写程序的完整路径"')+'</div>'+
         inputField('call-model','模型名称',p.model,'placeholder="CLI 留空使用本机默认模型"')+
         '<div class="model-fields" data-for="Codex">'+inputField('call-provider','模型提供方',p.provider,'placeholder="例如 agentrouter"')+
         inputField('call-effort','推理强度',p.effort,'placeholder="例如 high、xhigh、max，由模型决定"')+
         '<details><summary>从 Codex 启动命令提取参数</summary><label>现有命令<textarea id="import-command" rows="2" placeholder="codex.cmd -c model_provider=&quot;agentrouter&quot; -m gpt-6.2-sol -c model_reasoning_effort=&quot;max&quot;"></textarea></label>'+
         '<button type="button" class="outline" data-import-command>提取入口和模型参数</button><p class="copy" id="import-note">任务权限由只读或独立工作树模式决定。</p></details></div>'+
-        '<div class="model-fields" data-for="Api">'+inputField('call-endpoint','Chat Completions 完整端点',p.endpoint,'placeholder="https://服务地址/v1/chat/completions"')+
-        inputField('call-key','API 密钥','','type="password" autocomplete="new-password" placeholder="'+(p.credential?'已保存，留空沿用':'可选')+'"')+
+        '<div class="model-fields" data-for="Api">'+'<label>请求协议<select id="call-protocol">'+Object.entries(protocols).map(([k,[t]])=>'<option value="'+k+'">'+t+'</option>').join('')+'</select></label>'+
+        inputField('call-endpoint','API 基础 URL',p.endpoint,'placeholder="https://服务地址/v1"')+'<p id="wire-preview" class="copy"></p>'+
+        inputField('call-key','API 密钥','','type="password" autocomplete="new-password" placeholder="'+(p.credential?'已保存，同一服务可沿用':'留空时使用匹配的本机凭据')+'"')+
         (p.credential?'<label class="check"><input type="checkbox" id="clear-key">清除已保存的密钥</label>':'')+'</div>'+
         '<p class="copy" data-for="Agy">使用 agy 的流式 JSON 接口。只读任务在临时目录运行，接收项目文件清单和 Git 状态。</p>'+
+        '<p class="copy" data-for="Codex Api">'+esc(db.defaults.status)+' · '+esc(db.defaults.source)+'</p>'+
         '<div class="error" id="dlg-error" role="alert"></div><div class="modal-actions"><button class="outline" type="submit" value="test">保存并测试</button><button class="primary" type="submit" value="save">保存成员</button></div></form>');
     methodFields();$('member-name').focus();
 }
 function methodFields(){
     const method=$('member-engine').value;
+    const fields={model:'call-model',entry:'call-entry',provider:'call-provider',effort:'call-effort',endpoint:'call-endpoint',protocol:'call-protocol'};
+    if(method!==activeMethod){
+        if(activeMethod){const prev=methodDrafts[activeMethod]||{};for(const [k,id] of Object.entries(fields))prev[k]=$(id).value;methodDrafts[activeMethod]=prev;}
+        const p=methodDrafts[method]||effectiveMethod(method);
+        for(const [k,id] of Object.entries(fields))$(id).value=p[k]||(k==='protocol'?'chat':'');
+        activeMethod=method;showEndpoint();
+    }
     $('member-form').querySelectorAll('[data-for]').forEach(el=>el.hidden=!el.dataset.for.split(' ').includes(method));
     $('call-model').required=method==='Api';
     $('call-endpoint').required=method==='Api';
@@ -61,10 +102,17 @@ function importCommand(){
 async function saveMember(form){
     const method=$('member-engine').value,isApi=method==='Api',isCodex=method==='Codex';
     const val=id=>$(id).value.trim();
+    const original=getMember(form.dataset.id);
+    const saved=original?.engine===method?original.profile:{};
+    const inherited=effectiveMethod(method,saved);
+    const keep=(key,value)=>!saved?.[key]&&value===inherited[key]?'':value;
+    const address=isApi?apiAddress(val('call-endpoint')).base:'';
+    const protocol=isApi?val('call-protocol'):null;
     return request('member',{id:form.dataset.id||null,name:val('member-name'),position:val('member-position'),
         stage:$('member-stage')?Number(val('member-stage')):null,engine:method,
-        profile:{entry:isApi?'':val('call-entry'),model:val('call-model'),provider:isCodex?val('call-provider'):'',
-            effort:isCodex?val('call-effort'):'',endpoint:isApi?val('call-endpoint'):''},
+        profile:{entry:isApi?'':keep('entry',val('call-entry')),model:keep('model',val('call-model')),
+            provider:isCodex?keep('provider',val('call-provider')):'',effort:isCodex?keep('effort',val('call-effort')):'',
+            endpoint:isApi?keep('endpoint',address):'',protocol:isApi?((!saved?.protocol&&!saved?.endpoint&&address===inherited.endpoint&&protocol===inherited.protocol)?null:protocol):null},
         api_key:isApi?val('call-key'):'',clear_key:!!$('clear-key')?.checked});
 }
 

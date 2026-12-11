@@ -21,3 +21,10 @@ form.addEventListener('submit', async event => {
         button.textContent = '进入控制台';
     }
 });
+
+// Only preselect a unique existing trusted folder. A user can always choose another.
+fetch('/api/setup',{headers:{'X-Evo-Request':'1'}}).then(r=>r.ok?r.json():{}).then(({projects=[]})=>{
+    const input=document.getElementById('project-root');
+    for(const path of projects){const option=document.createElement('option');option.value=path;document.getElementById('known-projects').append(option);}
+    if(projects.length===1&&!input.value)input.value=projects[0];
+}).catch(()=>{});

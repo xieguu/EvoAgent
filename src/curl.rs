@@ -1,6 +1,7 @@
 use crate::{engine::usage, model::*};
 use anyhow::{ensure, Context, Result};
-use serde_json::{json,Value};
+use serde_json::Value;
+use crate::wire::{self,Wire};
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt,AsyncWriteExt};
 
@@ -10,16 +11,17 @@ pub async fn chat(app:&App, profile:&Profile, messages:&Value) -> Result<(String
     let (binary,_)=crate::process::resolve(&cfg,Actor::Api,&Profile::default())?;
     let key=if let Some(id)=profile.credential {
         Some(app.credential(id)?)
-    } else if profile.endpoint==cfg.api_endpoint && !cfg.api_key_env.is_empty() && !cfg.api_key_env.eq_ignore_ascii_case("MOLTBOOK_API_KEY") {
-        std::env::var(&cfg.api_key_env).ok()
-    } else { None };
-    let payload=json!({"model":profile.model,"messages":messages,"stream":false}).to_string();
+    } else { app.defaults.key(&cfg,&profile.endpoint) };
+    let protocol=profile.protocol.or(wire::split(&profile.endpoint)?.1).unwrap_or(Wire::Chat);
+    let url=wire::endpoint(&profile.endpoint,protocol)?;
+    let payload=protocol.payload(&profile.model,messages)?.to_string();
     // Use curl's stdin config channel so the bearer token and task text stay off the process command line.
     fn quoted(value:&str)->String {format!("\"{}\"",value.replace('\\',"\\\\").replace('"',"\\\""))}
-    let mut input=format!("url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",quoted(&profile.endpoint),quoted(&payload));
+    let mut input=format!("url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",quoted(&url),quoted(&payload));
+    if protocol==Wire::Anthropic {input.push_str("header = \"anthropic-version: 2023-06-01\"\n");}
     if let Some(k)=key.as_deref().filter(|k|!k.is_empty()) {
         ensure!(!k.chars().any(char::is_control),"API 密钥含无效字符");
-        input.push_str(&format!("header = {}\n",quoted(&format!("Authorization: Bearer {k}"))));
+        input.push_str(&format!("header = {}\n",quoted(&if protocol==Wire::Anthropic {format!("x-api-key: {k}")}else{format!("Authorization: Bearer {k}")})));
     }
     let mut cmd=tokio::process::Command::new(binary);
     cmd.args(["--disable","--silent","--show-error","--proto","=https,http","--max-time",&cfg.task_timeout_secs.to_string(),
@@ -46,8 +48,11 @@ pub async fn chat(app:&App, profile:&Profile, messages:&Value) -> Result<(String
     let (raw,code)=body.rsplit_once('\n').context("curl 没有返回 HTTP 状态")?;
     let data:Value=serde_json::from_str(raw).with_context(||format!("HTTP {code}，接口未返回 JSON，请核对地址"))?;
     ensure!(code.starts_with('2'),"HTTP {code}：{}",clean(data["error"]["message"].as_str().unwrap_or("请检查接口和鉴权")));
-    let text=data["choices"][0]["message"]["content"].as_str().filter(|s|!s.trim().is_empty()).context("接口缺少有效的 choices[0].message.content")?;
-    let mut stats=usage(&data); stats.model.get_or_insert_with(||profile.model.clone());
-    let reply=match key.as_deref().filter(|k|!k.is_empty()) { Some(k)=>text.replace(k,"[已隐藏]"), None=>text.to_owned() };
+    let text=protocol.text(&data)?;
+    let mut stats=usage(&data);stats.model.get_or_insert_with(||profile.model.clone());
+    if protocol==Wire::Anthropic {if let Some(n)=stats.input{
+        stats.input=Some(n.saturating_add(stats.cached.unwrap_or(0)).saturating_add(data["usage"]["cache_creation_input_tokens"].as_u64().unwrap_or(0)));
+    }}
+    let reply=match key.as_deref().filter(|k|!k.is_empty()) {Some(k)=>text.replace(k,"[已隐藏]"),None=>text};
     Ok((clip(&reply,24000),stats))
 }

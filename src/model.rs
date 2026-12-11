@@ -42,11 +42,11 @@ pub enum Actor { Lead, Codex, Claude, Agy, Api }
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
     pub entry: String, pub model: String, pub provider: String, pub effort: String,
-    pub endpoint: String, pub credential: Option<u64>,
+    pub endpoint: String, pub protocol: Option<crate::wire::Wire>, pub credential: Option<u64>,
 }
 impl Profile {
     pub fn legacy(cfg: &Config) -> Self {
-        Self { model: cfg.api_model.clone(), endpoint: cfg.api_endpoint.clone(), ..Self::default() }
+        Self { model: cfg.api_model.clone(), endpoint: cfg.api_endpoint.clone(), protocol:crate::wire::split(&cfg.api_endpoint).ok().and_then(|(_,w)|w), ..Self::default() }
     }
     pub fn validate(&self, actor: Actor) -> Result<()> {
         for v in [&self.model, &self.entry, &self.provider, &self.effort, &self.endpoint] {
@@ -60,7 +60,7 @@ impl Profile {
     }
 }
 pub fn validate_endpoint(endpoint: &str) -> Result<()> {
-    let url=reqwest::Url::parse(endpoint).context("请填写完整的 Chat Completions 端点")?;
+    let url=reqwest::Url::parse(endpoint).context("请填写有效的 API 基础地址")?;
     let local=matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     ensure!(url.scheme()=="https" || (local && url.scheme()=="http"), "远程 API 须为 HTTPS");
     ensure!(url.host().is_some() && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(), "API 地址不能包含凭据、查询串或片段");
@@ -278,7 +278,7 @@ impl State {
     }
 }
 pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+#[derive(Clone)] pub struct App {pub defaults:Arc<crate::defaults::Defaults>, pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
         Self::open_with_config(cfg, data, config_path, || Ok(()))
@@ -297,6 +297,7 @@ impl App {
         let db=Database::create(data.join("state.redb"))?;
         let tx=db.begin_write()?;
         let mut state:State;
+        let defaults=Arc::new(crate::defaults::Defaults::load());
         {
             let mut table=tx.open_table(TABLE)?;
             let recorded=table.get("root")?.map(|v|v.value().to_vec());
@@ -319,6 +320,7 @@ impl App {
             }
             for j in &mut state.jobs {
                 if j.actor==Actor::Lead { j.actor=Actor::Api; j.profile=Profile::legacy(&cfg); }
+                if j.status=="queued" && j.actor==Actor::Api && j.profile.protocol.is_none(){j.profile=defaults.effective(&cfg,j.actor,&j.profile);}
             }
             state.recover();
             state.revision=state.revision.wrapping_add(1);
@@ -328,13 +330,17 @@ impl App {
         save_config()?;
         tx.commit()?;
         Ok(Self {
-            live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
+            defaults,live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
             state:Arc::new(Mutex::new(state)),
             db:Arc::new(db),
             root,
             data,
             http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent(concat!("EvoAgent/",env!("CARGO_PKG_VERSION"))).build()?
         })
+    }
+    pub fn ready(&self,m:&Member)->Result<()> {
+        let cfg=self.config();
+        crate::process::ready(&cfg,m.engine,&self.defaults.effective(&cfg,m.engine,&m.profile))
     }
     pub fn config(&self) -> Arc<Config> { self.live.read().unwrap().clone() }
     pub fn credential(&self, id:u64) -> Result<String> {
@@ -353,6 +359,12 @@ impl App {
         let mut next=lock.clone();
         let mut key=None;
         let val=f(&mut next,&mut key)?;
+        if next.serial>lock.serial {
+            let cfg=self.config();
+            for j in next.jobs.iter_mut().filter(|j|j.id>lock.serial){
+                j.profile=self.defaults.effective(&cfg,j.actor,&j.profile);
+            }
+        }
         next.revision=next.revision.wrapping_add(1);
         let tx=self.db.begin_write()?;
         {

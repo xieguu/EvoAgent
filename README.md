@@ -1,6 +1,30 @@
-# EvoAgent 0.2.0 · Windows 本机统筹台
+# EvoAgent 0.6.0 · Windows 本机统筹台
 
 EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型放在同一张控制台里。操作员与统筹模型都按成员名称派单。每次任务投递保存收件人的内部 ID、当时的名称、职位、执行顺序、执行器和父任务 ID。
+
+## 从 0.5 升级到 0.6
+
+关闭旧服务，将 0.6 完整解压到新目录。把旧目录的 `config.json` 复制到新目录，保留原项目目录和原来的 `EVO_DATA_DIR`（如设置过）。双击 `Start.bat`，在 **系统设置 → 程序版本** 查看 0.6.0。启动器随包提供 x64、x86 两份已编译的 Rust 服务。原来的成员名称、任务和本机数据库继续使用。
+
+### 启动时的默认值
+
+程序读取当前 Windows 用户的 `%USERPROFILE%\.codex\config.toml`。对 29718 用户即 `C:\Users\29718\.codex\config.toml`。显式设置了 `CODEX_HOME` 时，从该目录读取。编辑成员可以看到配置文件路径和读取状态。已有成员的显式设置优先，空白字段使用本机默认；更换本机配置后重新启动 EvoAgent。首次选择项目时，页面会列出配置中仍存在的可信目录，仅有一个时会预填，点“进入控制台”后才绑定。
+
+- Codex 成员读取 `model`、`model_provider`、`model_reasoning_effort`，支持配置中选定的 `profile` 及其 `[profiles.名称]` 覆盖。入口优先使用项目中配置的路径，其次自动查找本机 Codex。
+- API 成员读取选中提供方的 `[model_providers.名称].base_url` 与 `wire_api`。模型和地址可在成员表单覆盖。已有项目的显式 `api_endpoint` 和 `api_model` 优先于本机推断值。
+- 没有可用的提供方地址时，API 预设为 `https://dsh.xiemaike.cc.cd/cpa/v1`、`gpt-6-luna`、Chat Completions。
+
+### 选择 curl 请求协议
+
+只需填写基础 URL 和模型。下方实时显示最终请求地址。粘贴已带标准后缀的旧地址时，表单会识别协议。切换协议将替换原后缀。自定义服务前缀按输入保留，仅填写域名时会补上 `/v1`。
+
+| 表单选项 | 在基础 URL 后追加 | 请求鉴权 |
+| --- | --- | --- |
+| Chat Completions | `/chat/completions` | Bearer |
+| Responses | `/responses` | Bearer |
+| Anthropic Messages（ath） | `/messages` | `x-api-key` 与 `anthropic-version: 2023-06-01` |
+
+**密钥**。已保存的成员密钥优先。在同一基础地址切换协议可以沿用。使用本机 Codex 提供方时，可读取其指定的 `env_key` 或 `experimental_bearer_token`。提供方显式启用了 `requires_openai_auth` 时，也支持同目录 `auth.json` 中 API Key 模式的 `OPENAI_API_KEY`。没有可用凭据时，在成员编辑框粘贴一次密钥，点 **保存并测试**。网关预设亦支持在启动进程中设置 `EVO_API_KEY`。发行包不含个人密钥。
 
 ## 在 Windows 启动
 
@@ -58,7 +82,7 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 | Codex | 入口可用 `codex.cmd`、官方 JS 入口或原生 EXE；模型、提供方、推理强度可单独设置 | `codex exec --json`，任务通过标准输入传递。按任务使用只读或独立工作树写入模式 |
 | Claude | 本机 Claude CLI 入口和可选模型 | 通过 `-p --output-format stream-json` 收集回复和用量 |
 | agy | Google Antigravity CLI 的可执行文件和可选模型 | 使用支持流式 JSON 输入/输出和 `--sandbox` 的版本。只读任务在临时目录中接收项目文件名、Git 状态和任务描述，编辑任务在独立工作树中执行 |
-| API（curl） | 完整的 OpenAI 兼容 Chat Completions 地址、模型和可选 Bearer 密钥 | 调用本机 curl，发送 JSON 请求。远程接口使用 HTTPS；本机回环地址可使用 HTTP。模型接收消息及提供的项目上下文 |
+| API（curl） | 基础 URL、请求协议、模型和服务所需密钥 | 调用本机 curl，发送 JSON 请求。远程接口使用 HTTPS；本机回环地址可使用 HTTP。模型接收消息及提供的项目上下文 |
 
 例如给小羽设置入口 `codex.cmd`、提供方 `agentrouter`、模型 `gpt-6.2-sol`、推理强度 `max`。这些值由你的本机 Codex 配置和提供方决定。也可展开 **从 Codex 启动命令提取参数**，粘贴自己的命令并点击提取。网页会列出未导入的选项。调度使用非交互调用，保留任务的沙箱和权限设置。官方 npm 的 .cmd 入口会解析到同目录下的实际程序或 JS 入口；自定义批处理包装器可改填它调用的实际程序。
 
@@ -140,6 +164,7 @@ EvoAgent 把一个固定项目、一组有名字的成员和一个统筹模型�
 
 ```powershell
 .\tests\smoke.ps1
+node .\tests\protocols.cjs
 ```
 
 修改 Rust 后端的开发者可以运行 `.\tools\cargo-gnu.bat test` 执行单元测试。日常使用的启动入口是 `Start.bat`。

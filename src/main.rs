@@ -1,5 +1,7 @@
 mod engine;
 mod curl;
+mod defaults;
+mod wire;
 mod members;
 mod settings;
 mod moltbook;
@@ -105,6 +107,10 @@ async fn assets(RoutePath(name): RoutePath<String>) -> Response {
 #[derive(Deserialize)]
 struct BindProject { project_root: String }
 
+async fn setup_suggestions()->Json<Value> {
+    let defaults=defaults::Defaults::load();
+    Json(json!({"projects":defaults.projects}))
+}
 async fn setup(Shared(host): Shared<Arc<WebHost>>, Json(input): Json<BindProject>) -> Reply {
     let path = input.project_root.trim();
     let path = path.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(path);
@@ -128,14 +134,14 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
     let snapshot=app.snapshot();
     let lead=snapshot.team.iter().find(|m|m.id==LEAD_ID);
     Json(json!({
-        "state":snapshot,
+        "state":snapshot, "defaults":app.defaults.public(&cfg),
         "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
         "settings":{
             "endpoint":lead.map(|m|&m.profile.endpoint), "model":lead.map(|m|&m.profile.model),
             "codex_path":cfg.codex_path, "claude_path":cfg.claude_path,
             "codex":process::resolve(&cfg, Actor::Codex,&Profile::default()).is_ok(),
-            "claude":process::resolve(&cfg, Actor::Claude,&Profile::default()).is_ok(), "lead_ready":lead.is_some_and(|m|process::ready(&cfg,m.engine,&m.profile).is_ok()),
+            "claude":process::resolve(&cfg, Actor::Claude,&Profile::default()).is_ok(), "lead_ready":lead.is_some_and(|m|app.ready(m).is_ok()),
             "iteration_interval_secs":cfg.iteration_interval_secs, "research_interval_secs":cfg.research_interval_secs,
             "research_scope":cfg.research_scope, "research_query":cfg.research_query, "iteration_goal":cfg.iteration_goal,
             "max_parallel_tasks":cfg.max_parallel_tasks, "cycle_cap":cfg.max_calls_per_cycle, "day_cap":cfg.max_calls_per_day, "timeout":cfg.task_timeout_secs, "cycle_edits":cfg.allow_cycle_edits, "daily_reported_usd_limit":cfg.daily_reported_usd_limit
@@ -145,7 +151,7 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
 async fn send(Shared(app):Shared<App>, Json(req):Json<SendMsg>)->Reply {
     let id=app.change(|s| {
         let(m, text)=address(&req.message, &s.team)?;let m=m.clone();
-        process::ready(&app.config(),m.engine,&m.profile)?;
+        app.ready(&m)?;
         Ok(s.job(&m, text, "direct", None, None, req.edit, None))
     })?;Ok(Json(json!({"id":id})))
 }
@@ -169,7 +175,7 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                     }
                 }
             }
-            "auto_on"=> {ensure!(!s.jobs.iter().any(|j|j.status=="running" && j.cancel), "正在终止当前任务");app.config().cycle_ready()?; let lead=s.team.iter().find(|m|m.id==LEAD_ID).context("缺少统筹成员")?;process::ready(&app.config(),lead.engine,&lead.profile)?;s.auto=true;s.mode="ready".into();}
+            "auto_on"=> {ensure!(!s.jobs.iter().any(|j|j.status=="running" && j.cancel), "正在终止当前任务");app.config().cycle_ready()?; let lead=s.team.iter().find(|m|m.id==LEAD_ID).context("缺少统筹成员")?;app.ready(lead)?;s.auto=true;s.mode="ready".into();}
             "auto_off"=>s.auto=false,
             "iteration"|"research"=> {
                 ensure!(s.mode=="ready", "请先恢复调度器");
@@ -283,7 +289,7 @@ async fn serve(launch: bool) -> Result<()> {
         host.initialize(root.as_deref())?;
     }
     let router = Router::new().route("/", get(index)).route("/assets/{name}", get(assets))
-        .route("/api/setup", post(setup)).fallback(dispatch)
+        .route("/api/setup", post(setup).get(setup_suggestions)).fallback(dispatch)
         .layer(DefaultBodyLimit::max(65536)).layer(middleware::from_fn(guard)).with_state(host);
     println!("EvoAgent  http://127.0.0.1:47831");
     #[cfg(windows)]

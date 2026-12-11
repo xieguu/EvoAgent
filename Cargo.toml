@@ -1,6 +1,6 @@
 [package]
 name = "evoagent"
-version = "0.2.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.85"
 
@@ -14,6 +14,7 @@ redb = "2.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 anyhow = "1"
 tempfile = "3"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
