@@ -46,7 +46,7 @@ async function main() {
     for (const [name, position, stage] of [
         ['后端','实现接口',1], ['测试','设计测试',1], ['文档','校对文档',1], ['验收','复核结果',2],
     ]) await api('member', {name, position, stage, engine:'Codex'});
-    const lead = state.state.team.find(m => m.engine === 'Lead');
+    const lead = state.state.team.find(m => m.id === 'lead-1');
     const {id} = await api('messages', {message:'@{' + lead.name + '} parallel fixture'});
     const batch = s => s.jobs.filter(j => j.parent === id);
     const keys = ['backend','tests','docs'];

@@ -3,7 +3,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{env, ffi::OsStr, io::{Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}};
-use crate::model::{Actor, Config};
+use crate::model::{Actor, Config, Profile};
 
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
@@ -21,54 +21,86 @@ fn find_exe(name: &str) -> Option<PathBuf> {
     }
     None
 }
-pub fn resolve(cfg: &Config, actor: Actor) -> Result<(PathBuf, Vec<String>)> {
-    let (name, explicit, npm)=match actor {
-        Actor::Codex=>("codex", &cfg.codex_path, "@openai/codex/bin/codex.js"),
-        Actor::Claude=>("claude", &cfg.claude_path, "@anthropic-ai/claude-code/cli.js"),
-        Actor::Lead=>bail!("统筹模型使用 HTTP 接口"),
+pub fn resolve(cfg: &Config, actor: Actor, profile: &Profile) -> Result<(PathBuf, Vec<String>)> {
+    let (name, fallback, npm) = match actor {
+        Actor::Codex => ("codex", cfg.codex_path.as_str(), Some("@openai/codex/bin/codex.js")),
+        Actor::Claude => ("claude", cfg.claude_path.as_str(), Some("@anthropic-ai/claude-code/cli.js")),
+        Actor::Agy => ("agy", "", None),
+        Actor::Api => ("curl", "", None),
+        Actor::Lead => bail!("旧统筹配置尚未迁移"),
     };
-    let path=if explicit.trim().is_empty() {
-        find_exe(name).or_else(|| {
-            let paths=env::var_os("PATH")?;
-            env::split_paths(&paths).filter(|p|p.is_absolute()).map(|p|p.join("node_modules").join(npm)).find(|p|p.is_file())
-        }).with_context(||format!("未找到 {name}，请填写其 .exe 或官方 JS 入口绝对路径"))?
+    let explicit = if profile.entry.trim().is_empty() { fallback } else { profile.entry.trim().trim_matches('"') };
+    let named = explicit.is_empty() || [name.to_string(),format!("{name}.cmd"),format!("{name}.exe")].iter().any(|n|n.eq_ignore_ascii_case(explicit));
+    let npm_entry = |dir: &Path| npm.map(|n|dir.join("node_modules").join(n)).filter(|p|p.is_file());
+    let resolve_shim = |p: &Path| -> Result<PathBuf> {
+        ensure!(p.file_stem().and_then(OsStr::to_str).is_some_and(|n|n.eq_ignore_ascii_case(name)), "请选择对应工具的官方 .cmd 入口");
+        let dir=p.parent().context("无效入口目录")?;
+        let exe=dir.join(format!("{name}.exe"));
+        if exe.is_file() { Ok(exe) } else { npm_entry(dir).context("此 .cmd 旁未找到官方入口，请填写实际 .exe 或 JS 路径") }
+    };
+    let path = if named {
+        let dirs=env::var_os("PATH").unwrap_or_default();
+        let shim=if explicit.to_lowercase().ends_with(".cmd") {
+            env::split_paths(&dirs).filter(|p|p.is_absolute()).map(|p|p.join(format!("{name}.cmd"))).find(|p|p.is_file())
+        } else { None };
+        if let Some(p)=shim { resolve_shim(&p)? } else {
+            find_exe(name).or_else(||env::split_paths(&dirs).filter(|p|p.is_absolute()).find_map(|p|npm_entry(&p)))
+                .with_context(||format!("未找到 {name}，请在成员设置填写已安装程序的绝对路径"))?
+        }
     } else {
         let p=PathBuf::from(explicit);
-        ensure!(p.is_absolute() && p.is_file(), "CLI 路径须指向已有文件的绝对路径");p
+        ensure!(p.is_absolute() && p.is_file(), "调用入口须为已有文件的绝对路径");
+        if p.extension().and_then(OsStr::to_str).is_some_and(|e|e.eq_ignore_ascii_case("cmd")) { resolve_shim(&p)? } else { p }
     };
     let ext=path.extension().and_then(OsStr::to_str).unwrap_or("").to_lowercase();
     if matches!(ext.as_str(), "js"|"mjs"|"cjs") {
-        return Ok((find_exe("node").context("JS 入口需要 node.exe")?, vec![path.to_string_lossy().into_owned()]));
+        return Ok((find_exe("node").context("JS 入口需要 Node.js")?, vec![path.to_string_lossy().into_owned()]));
     }
-    ensure!(!cfg!(windows) || ext=="exe", "Windows 请选择 .exe 或官方 JS 入口");
+    ensure!(!cfg!(windows) || ext=="exe", "请选择 .exe 或官方 JS 入口");
     Ok((path, vec![]))
 }
-pub fn launch(cfg:&Config, actor:Actor, prompt:String, edit:bool)->Result<Launch> {
-    let (binary, mut args)=resolve(cfg, actor)?;
-    let tail=match actor {
-        Actor::Codex=>vec!["exec", "--json", "--sandbox", if edit {
-            "workspace-write"
-        } else {
-            "read-only"
-        }, "--skip-git-repo-check", "-"],
-        Actor::Claude=>vec!["-p", "--verbose", "--output-format", "stream-json", "--permission-mode", if edit {
-            "acceptEdits"
-        } else {
-            "plan"
-        }, "--tools", if edit {
-            "Read,Glob,Grep,Edit,Write"
-        } else {
-            "Read,Glob,Grep"
-        }],
-        Actor::Lead=>bail!("无 CLI 入口"),
-    };
-    args.extend(tail.into_iter().map(String::from));Ok(Launch {binary, args, prompt})
+
+pub fn ready(cfg: &Config, actor: Actor, profile: &Profile) -> Result<()> {
+    profile.validate(actor)?;
+    if actor==Actor::Api {
+        crate::model::validate_endpoint(&profile.endpoint)?;
+        ensure!(!profile.model.trim().is_empty(), "请在成员设置填写 API 模型");
+    }
+    resolve(cfg,actor,profile)?;
+    Ok(())
+}
+
+pub fn launch(cfg:&Config, actor:Actor, profile:&Profile, mut prompt:String, edit:bool)->Result<Launch> {
+    let (binary, mut args)=resolve(cfg, actor,profile)?;
+    match actor {
+        Actor::Codex => {
+            args.extend(["exec","--json","--sandbox",if edit {"workspace-write"} else {"read-only"},"--skip-git-repo-check"].map(String::from));
+            if !profile.model.is_empty() { args.extend(["-m".into(),profile.model.clone()]); }
+            for (key,val) in [("model_provider",&profile.provider),("model_reasoning_effort",&profile.effort)] {
+                if !val.is_empty() { args.extend(["-c".into(),format!("{key}={}",serde_json::to_string(val)?)]); }
+            }
+            args.push("-".into());
+        }
+        Actor::Claude => {
+            args.extend(["-p","--verbose","--output-format","stream-json","--permission-mode",if edit {"acceptEdits"} else {"plan"},
+                "--tools", if edit {"Read,Glob,Grep,Edit,Write"} else {"Read,Glob,Grep"}].map(String::from));
+            if !profile.model.is_empty() {args.extend(["--model".into(),profile.model.clone()]);}
+        }
+        Actor::Agy => {
+            args.extend(["--sandbox","--input-format","stream-json","--output-format","stream-json"].map(String::from));
+            if !profile.model.is_empty() {args.extend(["--model".into(),profile.model.clone()]);}
+            prompt=serde_json::json!({"event":"user","message":{"content":prompt}}).to_string()+"\n";
+        }
+        _ => bail!("此调用方式不使用代理 CLI"),
+    }
+    Ok(Launch {binary,args,prompt})
 }
 pub fn host()->Result<i32> {
     let mut bytes=Vec::new();
     std::io::stdin().take(2_000_000).read_to_end(&mut bytes)?;
     let launch:Launch=serde_json::from_slice(&bytes)?;
-    let mut child=Command::new(launch.binary).args(launch.args).stdin(Stdio::piped()).spawn()?;
+    let mut child=Command::new(&launch.binary).args(launch.args).stdin(Stdio::piped()).spawn()
+        .with_context(||format!("不能启动 {}",launch.binary.display()))?;
     let result=child.stdin.take().context("无法连接输入管道")?.write_all(launch.prompt.as_bytes());
     if let Err(e)=result {
         let _=child.kill();

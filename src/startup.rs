@@ -72,7 +72,7 @@ mod tests {
         assert!(open_project(&file, data.clone(), Some(&dir.path().join("missing"))).is_err());
         assert!(!file.exists());
         let app = open_project(&file, data.clone(), Some(&root))?;
-        assert_eq!(app.cfg.project_name, "中文 & My Project!");
+        assert_eq!(app.config().project_name, "中文 & My Project!");
         drop(app);
         let saved = fs::read_to_string(&file)?;
         let app = open_project(&file, data.clone(), None)?;

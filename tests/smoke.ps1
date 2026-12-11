@@ -65,7 +65,7 @@ try {
     try { $null=Api 'schedule' @{hours=@{start='07:00';end='07:00'}} } catch { $invalid=$true }
     Assert-That $invalid '相同时刻应被拒绝'
     $null=Api 'moltbook/research' @{enabled=$true}
-    $null=Api 'member' @{id='lead-1';name='调度员'}
+    $null=Api 'member' @{id='lead-1';name='调度员';engine='Api';profile=@{endpoint=$cfg.api_endpoint;model=$cfg.api_model}}
     $null=Api 'member' @{id='worker-1';name='Blue Fox'}
     $null=Api 'member' @{id='worker-2';name='墨尺'}
     $rejected=$false; try {$null=Api 'messages' @{message='@Codex invalid'}} catch {$rejected=$true}
@@ -77,6 +77,8 @@ try {
     Assert-That ((@($s.jobs|Where-Object output -eq 'fixture claude reply')[0]).usage.input -eq 7) 'Claude 缓存用量异常'
     & $Node (Join-Path $PSScriptRoot 'parallel.cjs')
     if($LASTEXITCODE -ne 0){throw '多 Codex 并发和阶段交接测试失败'}
+    & $Node (Join-Path $PSScriptRoot 'methods.cjs')
+    if($LASTEXITCODE -ne 0){throw '四种调用方式联调失败'}
     $null=Api 'control' @{action='pause'}
     $old=Api 'messages' @{message='@{Blue Fox} queued before rename'}
     $null=Api 'member' @{id='worker-1';name='雨灯'}

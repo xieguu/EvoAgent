@@ -1,4 +1,7 @@
 mod engine;
+mod curl;
+mod members;
+mod settings;
 mod moltbook;
 mod schedule;
 mod startup;
@@ -71,6 +74,7 @@ impl WebHost {
         ensure!(self.api.get().is_none(), "项目已启动，请刷新打开控制台");
         let app = startup::open_project(&self.config, self.data.clone(), root)?;
         if let Err(e) = moltbook::migrate_legacy(&app) { eprintln!("Moltbook 账号迁移待处理：{e:#}"); }
+        members::restore_folders(&app);
         let router = project_api(app.clone());
         self.api.set(router).map_err(|_| anyhow::anyhow!("项目已启动"))?;
         tokio::spawn(engine::scheduler(app));
@@ -91,7 +95,7 @@ async fn index(Shared(host): Shared<Arc<WebHost>>) -> Response {
 async fn assets(RoutePath(name): RoutePath<String>) -> Response {
     let mime = match name.as_str() {
         "style.css" => "text/css; charset=utf-8",
-        "icons.js" | "community.js" | "app.js" | "setup.js" => "application/javascript; charset=utf-8",
+        "icons.js" | "community.js" | "app.js" | "models.js" | "setup.js" => "application/javascript; charset=utf-8",
         "art.webp" => "image/webp",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -120,14 +124,18 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
     if q.revision.is_some_and(|n|n==app.state.lock().unwrap().revision) {
         return StatusCode::NO_CONTENT.into_response()
     }
-    let cfg=&app.cfg;
+    let cfg=app.config();
+    let snapshot=app.snapshot();
+    let lead=snapshot.team.iter().find(|m|m.id==LEAD_ID);
     Json(json!({
-        "state":app.snapshot(),
-        "project":cfg.project_name,
+        "state":snapshot,
+        "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
         "settings":{
-            "endpoint":cfg.api_endpoint, "model":cfg.api_model, "codex":process::resolve(cfg, Actor::Codex).is_ok(),
-            "claude":process::resolve(cfg, Actor::Claude).is_ok(), "lead_ready":cfg.api_ready().is_ok(),
+            "endpoint":lead.map(|m|&m.profile.endpoint), "model":lead.map(|m|&m.profile.model),
+            "codex_path":cfg.codex_path, "claude_path":cfg.claude_path,
+            "codex":process::resolve(&cfg, Actor::Codex,&Profile::default()).is_ok(),
+            "claude":process::resolve(&cfg, Actor::Claude,&Profile::default()).is_ok(), "lead_ready":lead.is_some_and(|m|process::ready(&cfg,m.engine,&m.profile).is_ok()),
             "iteration_interval_secs":cfg.iteration_interval_secs, "research_interval_secs":cfg.research_interval_secs,
             "research_scope":cfg.research_scope, "research_query":cfg.research_query, "iteration_goal":cfg.iteration_goal,
             "max_parallel_tasks":cfg.max_parallel_tasks, "cycle_cap":cfg.max_calls_per_cycle, "day_cap":cfg.max_calls_per_day, "timeout":cfg.task_timeout_secs, "cycle_edits":cfg.allow_cycle_edits, "daily_reported_usd_limit":cfg.daily_reported_usd_limit
@@ -137,50 +145,9 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
 async fn send(Shared(app):Shared<App>, Json(req):Json<SendMsg>)->Reply {
     let id=app.change(|s| {
         let(m, text)=address(&req.message, &s.team)?;let m=m.clone();
-        if m.engine==Actor::Lead {
-            app.cfg.api_ready()?
-        }else {
-            process::resolve(&app.cfg, m.engine)?;
-        }
+        process::ready(&app.config(),m.engine,&m.profile)?;
         Ok(s.job(&m, text, "direct", None, None, req.edit, None))
     })?;Ok(Json(json!({"id":id})))
-}
-#[derive(Deserialize)]struct MemberInput {id:Option<String>, name:String, engine:Option<Actor>, position:Option<String>, stage:Option<u16>}
-async fn member(Shared(app):Shared<App>, Json(req):Json<MemberInput>)->Reply {
-    app.change(|s| {
-        let id=req.id.as_deref().unwrap_or("");let name=req.name.trim();
-        validate_name(name, &s.team, id)?;
-        let position = req.position.as_deref().map(str::trim);
-        if let Some(title) = position {
-            ensure!(!title.is_empty() && title.chars().count() <= 80 && !title.chars().any(char::is_control),
-                "职位须为 1–80 个字符，不能包含控制字符");
-        }
-        if let Some(stage) = req.stage { ensure!((1..=999).contains(&stage), "执行顺序须为 1–999 的整数"); }
-        if let Some(id)=&req.id {
-            let m=s.team.iter_mut().find(|m|&m.id==id).context("成员不存在")?;
-            if let Some(engine) = req.engine {
-                ensure!((engine == Actor::Lead) == (m.engine == Actor::Lead), "统筹成员与 CLI 执行成员不可互换");
-                m.engine = engine;
-            }
-            let old=std::mem::replace(&mut m.name, name.into());
-            if let Some(title) = position { m.position = title.into(); }
-            if let Some(stage) = req.stage { m.stage = stage; }
-            s.event(format!("已更新成员 {old}（{name}）的设置"));
-        }else {
-            let engine=req.engine.context("请选择执行器")?;
-            ensure!(engine!=Actor::Lead, "每个项目只使用一个统筹模型");
-            let id=format!("member-{}", s.id());
-            s.team.push(Member {
-                id,
-                name:name.into(),
-                position:position.unwrap_or("项目成员").into(),
-                stage:req.stage.unwrap_or(1),
-                engine
-            });
-            s.event(format!("已添加成员 {name}"));
-        }
-        Ok(())
-    })?;ack()
 }
 #[derive(Deserialize)]struct Action {action:String, id:Option<u64>}
 async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
@@ -202,7 +169,7 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                     }
                 }
             }
-            "auto_on"=> {ensure!(!s.jobs.iter().any(|j|j.status=="running" && j.cancel), "正在终止当前任务");app.cfg.cycle_ready()?;s.auto=true;s.mode="ready".into();}
+            "auto_on"=> {ensure!(!s.jobs.iter().any(|j|j.status=="running" && j.cancel), "正在终止当前任务");app.config().cycle_ready()?; let lead=s.team.iter().find(|m|m.id==LEAD_ID).context("缺少统筹成员")?;process::ready(&app.config(),lead.engine,&lead.profile)?;s.auto=true;s.mode="ready".into();}
             "auto_off"=>s.auto=false,
             "iteration"|"research"=> {
                 ensure!(s.mode=="ready", "请先恢复调度器");
@@ -231,8 +198,9 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                 if let Some(c)=old.cycle {
                     ensure!(s.current().is_some_and(|v|v.id==c), "周期已经关闭");
                 }
-                let m=Member { id:old.member_id.clone(), name:old.addressed_as.clone(), engine:old.actor,
-                    position:old.position.clone(), stage:old.stage };
+                let current=s.team.iter().find(|m|m.id==old.member_id).context("成员不存在")?;
+                let m=Member { id:old.member_id.clone(), name:old.addressed_as.clone(), engine:current.engine,
+                    profile:current.profile.clone(), position:old.position.clone(), stage:old.stage };
                 s.get_mut(id)?.status="superseded".into();
                 let new_id=s.job(&m, old.prompt, &old.role, old.parent, old.cycle, old.edit, old.workspace);
                 // A retry must run before any dependent summary or later sibling.
@@ -292,7 +260,8 @@ async fn stream(Shared(app):Shared<App>, RoutePath(id):RoutePath<u64>)->Reply {
 }
 fn project_api(app: App) -> Router {
     Router::new().route("/api/state", get(state))
-    .route("/api/messages", post(send)).route("/api/member", post(member)).route("/api/control", post(control))
+    .route("/api/messages", post(send)).route("/api/member", post(members::save)).route("/api/control", post(control))
+    .route("/api/model-test",post(members::probe)).route("/api/settings",post(settings::save))
     .route("/api/schedule", post(save_hours))
     .route("/api/moltbook/posts", get(moltbook::posts))
     .route("/api/moltbook/account", get(moltbook::account))

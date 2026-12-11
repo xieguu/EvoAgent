@@ -21,16 +21,7 @@ pub struct Config {
 }
 fn default_parallelism() -> usize { 4 }
 impl Config {
-    pub fn api_ready(&self) -> Result<()> {
-        ensure!(!self.api_key_env.eq_ignore_ascii_case("MOLTBOOK_API_KEY"), "统筹 API 和 Moltbook 请使用各自的凭据");
-        let url = reqwest::Url::parse(&self.api_endpoint).context("请在 config.json 填写完整的统筹 API 地址")?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        ensure!(url.scheme() == "https" || (url.scheme() == "http" && local), "远程 API 地址须使用 HTTPS");
-        ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(), "API 地址中不可含凭据或查询串");
-        ensure!(!self.api_model.trim().is_empty(), "尚未设置统筹模型"); Ok(())
-    }
     pub fn phase_ready(&self, phase:&str)->Result<()> {
-        self.api_ready()?;
         match phase {
             "iteration"=>ensure!(!self.iteration_goal.trim().is_empty(), "请先填写迭代目标"),
             "research"=>ensure!(matches!(self.research_scope.as_deref(), Some("project"|"open")) && !self.research_query.trim().is_empty(), "请填写探索范围与关键词"),
@@ -46,10 +37,40 @@ impl Config {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Actor { Lead, Codex, Claude }
+pub enum Actor { Lead, Codex, Claude, Agy, Api }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    pub entry: String, pub model: String, pub provider: String, pub effort: String,
+    pub endpoint: String, pub credential: Option<u64>,
+}
+impl Profile {
+    pub fn legacy(cfg: &Config) -> Self {
+        Self { model: cfg.api_model.clone(), endpoint: cfg.api_endpoint.clone(), ..Self::default() }
+    }
+    pub fn validate(&self, actor: Actor) -> Result<()> {
+        for v in [&self.model, &self.entry, &self.provider, &self.effort, &self.endpoint] {
+            ensure!(v.len() <= 2048 && !v.chars().any(char::is_control), "配置项过长或包含控制字符");
+        }
+        for v in [&self.provider,&self.effort] {
+            ensure!(v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c,'-'|'_'|'.')), "提供方和推理强度只能包含字母、数字、点、下划线或连字符");
+        }
+        if actor == Actor::Api && !self.endpoint.is_empty() { validate_endpoint(&self.endpoint)?; }
+        Ok(())
+    }
+}
+pub fn validate_endpoint(endpoint: &str) -> Result<()> {
+    let url=reqwest::Url::parse(endpoint).context("请填写完整的 Chat Completions 端点")?;
+    let local=matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    ensure!(url.scheme()=="https" || (local && url.scheme()=="http"), "远程 API 须为 HTTPS");
+    ensure!(url.host().is_some() && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none(), "API 地址不能包含凭据、查询串或片段");
+    Ok(())
+}
+pub const LEAD_ID: &str = "lead-1";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
     pub id: String, pub name: String, pub engine: Actor,
+    #[serde(default)] pub profile: Profile,
     #[serde(default = "default_position")] pub position: String,
     #[serde(default = "first_stage")] pub stage: u16,
 }
@@ -57,12 +78,12 @@ fn default_position() -> String { "项目成员".into() }
 fn first_stage() -> u16 { 1 }
 
 pub fn initial_team() -> Vec<Member> {
-    [("lead-1", "星野", Actor::Lead), ("worker-1", "小羽", Actor::Codex), ("worker-2", "阿澈", Actor::Claude)]
+    [(LEAD_ID, "星野", Actor::Api), ("worker-1", "小羽", Actor::Codex), ("worker-2", "阿澈", Actor::Claude)]
     .into_iter().map(|(id, name, engine)| Member {
         id:id.into(),
         name:name.into(),
-        position: match engine { Actor::Lead => "项目统筹", Actor::Codex => "开发", Actor::Claude => "审查" }.into(),
-        stage: 1,
+        position: match engine { Actor::Api | Actor::Lead => "项目统筹", Actor::Codex => "开发", _ => "审查" }.into(),
+        profile:Profile::default(), stage: 1,
         engine
     }).collect()
 }
@@ -101,6 +122,7 @@ pub struct Job {
     pub parent:Option<u64>,
     pub cycle:Option<u64>,
     pub actor:Actor,
+    #[serde(default)] pub profile: Profile,
     pub member_id:String,
     pub addressed_as:String,
     #[serde(default = "default_position")] pub position: String,
@@ -192,7 +214,7 @@ impl State {
             id,
             parent,
             cycle,
-            actor:member.engine,
+            actor:member.engine, profile:member.profile.clone(),
             member_id:member.id.clone(),
             addressed_as:member.name.clone(),
             position:member.position.clone(),
@@ -256,7 +278,7 @@ impl State {
     }
 }
 pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub cfg:Arc<Config>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+#[derive(Clone)] pub struct App {pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
         Self::open_with_config(cfg, data, config_path, || Ok(()))
@@ -286,8 +308,18 @@ impl App {
             }
             state=match table.get("state")? {
                 Some(v)=>serde_json::from_slice(v.value())?,
-                None=>State::default()
+                None=>{
+                    let mut state=State::default();
+                    state.team[0].profile=Profile::legacy(&cfg);
+                    state
+                }
             };
+            for m in &mut state.team {
+                if m.engine==Actor::Lead { m.engine=Actor::Api; m.profile=Profile::legacy(&cfg); }
+            }
+            for j in &mut state.jobs {
+                if j.actor==Actor::Lead { j.actor=Actor::Api; j.profile=Profile::legacy(&cfg); }
+            }
             state.recover();
             state.revision=state.revision.wrapping_add(1);
             table.insert("state", serde_json::to_vec(&state)?.as_slice())?;
@@ -296,23 +328,38 @@ impl App {
         save_config()?;
         tx.commit()?;
         Ok(Self {
-            cfg:Arc::new(cfg), config_path, config_lock:Arc::default(),
+            live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
             state:Arc::new(Mutex::new(state)),
             db:Arc::new(db),
             root,
             data,
-            http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent("EvoAgent/0.1").build()?
+            http:reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).user_agent(concat!("EvoAgent/",env!("CARGO_PKG_VERSION"))).build()?
         })
+    }
+    pub fn config(&self) -> Arc<Config> { self.live.read().unwrap().clone() }
+    pub fn credential(&self, id:u64) -> Result<String> {
+        let tx=self.db.begin_read()?;
+        let table=tx.open_table(TABLE)?;
+        let key=format!("model_key_{id}");
+        let row=table.get(key.as_str())?.context("API 密钥不存在，请在成员设置重新保存")?;
+        Ok(String::from_utf8(row.value().to_vec())?)
     }
     pub fn snapshot(&self)->State {self.state.lock().unwrap().clone()}
     pub fn change<T>(&self, f:impl FnOnce(&mut State)->Result<T>)->Result<T> {
+        self.change_key(|s,_|f(s))
+    }
+    pub fn change_key<T>(&self, f:impl FnOnce(&mut State,&mut Option<(u64,String)>)->Result<T>)->Result<T> {
         let mut lock=self.state.lock().unwrap();
         let mut next=lock.clone();
-        let val=f(&mut next)?;
+        let mut key=None;
+        let val=f(&mut next,&mut key)?;
         next.revision=next.revision.wrapping_add(1);
         let tx=self.db.begin_write()?;
         {
             let mut table=tx.open_table(TABLE)?;
+            if let Some((id,value))=key {
+                table.insert(format!("model_key_{id}").as_str(), value.as_bytes())?;
+            }
             table.insert("state", serde_json::to_vec(&next)?.as_slice())?;
         }
         tx.commit()?;
@@ -370,6 +417,33 @@ mod tests {
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+
+    #[test]
+    fn migrates_old_coordinator_and_queued_task_to_configured_api() -> Result<()> {
+        let temp=tempfile::tempdir()?;
+        let root=temp.path().join("project");
+        std::fs::create_dir(&root)?;
+        let data=temp.path().join("data");
+        let file=temp.path().join("config.json");
+        let mut cfg:Config=serde_json::from_str(include_str!("../config.example.json"))?;
+        cfg.project_root=root.to_string_lossy().into_owned();
+        cfg.api_endpoint="http://127.0.0.1:9000/v1/chat/completions".into();
+        cfg.api_model="existing-model".into();
+        let app=App::open(cfg.clone(),data.clone(),file.clone())?;
+        app.change(|s| {
+            s.team[0].engine=Actor::Lead;
+            s.team[0].profile=Profile::default();
+            let lead=s.team[0].clone();
+            s.job(&lead,"old message".into(),"direct",None,None,false,None);
+            Ok(())
+        })?;
+        drop(app);
+        let restored=App::open(cfg.clone(),data,file)?.snapshot();
+        assert_eq!(restored.team[0].engine,Actor::Api);
+        assert_eq!(restored.jobs[0].status,"queued");
+        assert_eq!(restored.jobs[0].profile,Profile::legacy(&cfg));
+        Ok(())
+    }
 
     #[test]
     fn failed_transactions_roll_back_and_saved_names_survive_reopen() -> Result<()> {

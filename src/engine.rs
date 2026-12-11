@@ -16,7 +16,7 @@ fn latest_context(s:&State)->String {
     }
     parts.join("\n")
 }
-fn usage(v:&Value)->Usage {
+pub(crate) fn usage(v:&Value)->Usage {
     let u=&v["usage"];
     Usage {
         input:u["prompt_tokens"].as_u64().or(u["input_tokens"].as_u64()),
@@ -27,7 +27,7 @@ fn usage(v:&Value)->Usage {
     }
 }
 async fn github_sources(app:&App)->Result<Vec<Value>> {
-    let cfg=&app.cfg;
+    let cfg=&app.config();
     let response=app.http.get("https://api.github.com/search/repositories")
     .query(&[("q", cfg.research_query.as_str()), ("per_page", "4"), ("sort", "updated")]).send().await?.error_for_status()?;
     let value:Value=response.json().await?;
@@ -46,7 +46,8 @@ async fn github_sources(app:&App)->Result<Vec<Value>> {
 
 async fn research(app: &App, include_forum: bool) -> Result<(String, String)> {
     let (sources, errors, origin) = if include_forum {
-        let (github, forum) = tokio::join!(github_sources(app), crate::moltbook::search(app, &app.cfg.research_query));
+        let cfg=app.config();
+        let (github, forum) = tokio::join!(github_sources(app), crate::moltbook::search(app, &cfg.research_query));
         let mut sources = Vec::new();
         let mut errors = Vec::new();
         let mut origins = Vec::new();
@@ -59,14 +60,14 @@ async fn research(app: &App, include_forum: bool) -> Result<(String, String)> {
         ensure!(!origins.is_empty(), "检索失败：{}", errors.join("；"));
         (sources, errors, origins.join(" + "))
     } else { (github_sources(app).await?, Vec::new(), "GitHub Search".into()) };
-    let evidence = json!({"query":app.cfg.research_query, "scope":app.cfg.research_scope,
+    let evidence = json!({"query":app.config().research_query, "scope":app.config().research_scope,
         "retrieved":now(), "sources":sources, "errors":errors});
     Ok((serde_json::to_string_pretty(&evidence)?, origin))
 }
 async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
-    app.cfg.api_ready()?;
+    process::ready(&app.config(),job.actor,&job.profile)?;
     let state=app.snapshot();
-    let members:Vec<_>=state.team.iter().filter(|m|m.engine!=Actor::Lead).map(|m|format!("{}（职位：{}，执行顺序：{}，执行器：{:?}）", mention(&m.name), m.position, m.stage, m.engine)).collect();
+    let members:Vec<_>=state.team.iter().filter(|m|m.id!=LEAD_ID).map(|m|format!("{}（职位：{}，执行顺序：{}，执行器：{:?}）", mention(&m.name), m.position, m.stage, m.engine)).collect();
     let can_assign=matches!(job.role.as_str(), "direct"|"plan");
     let mut evidence=None;
     if job.role=="research" {
@@ -98,7 +99,7 @@ async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
         "本次仅总结，assignments 必须为空"
     });
     let payload=json!({
-        "model":app.cfg.api_model,
+        "model":job.profile.model,
         "messages":[{
             "role":"system",
             "content":system
@@ -107,7 +108,7 @@ async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
             "content":serde_json::to_string(&json!({
                 "request":job.prompt,
                 "role":job.role,
-                "project":app.cfg.project_name,
+                "project":app.config().project_name,
                 "memory":latest_context(&state),
                 "repository_status":clip(&git_status, 1400),
                 "tracked_files":clip(&files, 2600),
@@ -119,27 +120,21 @@ async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
         }],
         "stream":false
     });
-    let mut req=app.http.post(&app.cfg.api_endpoint).json(&payload);
-    if !app.cfg.api_key_env.is_empty() {
-        if let Ok(k)=std::env::var(&app.cfg.api_key_env) {
-            if !k.is_empty() {
-                req=req.bearer_auth(k);
-            }
-        }
-    }
-    let response=req.send().await?.error_for_status()?;
-    let data:Value=response.json().await?;
-    let content=data["choices"][0]["message"]["content"].as_str().context("响应缺少 choices[0].message.content")?;
-    let mut out=Outcome {
-        usage:usage(&data),
-        roster:state.team.clone(),
-        ..Default::default()
+    let mut out=if job.actor==Actor::Api {
+        let (text,usage)=crate::curl::chat(app,&job.profile,&payload["messages"]).await?;
+        Outcome {text,usage,..Default::default()}
+    } else {
+        let text=format!("{}\n{}",system,payload["messages"][1]["content"].as_str().unwrap_or(""));
+        let isolated=tempfile::tempdir()?;
+        let root=if job.actor==Actor::Agy {isolated.path()} else {workspace.as_path()};
+        run_cli_at(app,job,text,root,false).await?
     };
-    out.usage.model.get_or_insert_with(||app.cfg.api_model.clone());
+    out.roster=state.team.clone();
+    let content=out.text.clone();
     let text=content.trim().strip_prefix("```json").unwrap_or(content.trim()).trim_end_matches("```").trim();
     match serde_json::from_str::<Plan>(text) {
         Ok(plan)=> {out.text=clip(&plan.reply, 24000);out.dispatch=plan.assignments;}
-        Err(_)=> {out.text=clip(content, 24000);}
+        Err(_)=> {out.text=clip(&content, 24000);}
     }
     Ok(out)
 }
@@ -224,20 +219,39 @@ fn handoff(s: &State, job: &Job) -> String {
 }
 
 async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
-    let root=prepare_workspace(app, job).await?;
+    let isolated=tempfile::tempdir()?;
+    let probe=job.role=="probe";
+    let root=if probe {isolated.path().to_owned()} else if job.actor==Actor::Api {
+        job.workspace.as_ref().map(PathBuf::from).unwrap_or_else(||app.root.clone())
+    } else {prepare_workspace(app,job).await?};
     let prior = handoff(&app.state.lock().unwrap(), job);
-    let text=format!("你是成员 {}，职位：{}，执行顺序：{}。你的当前任务是：\n{}{}\n{}\n请报告实际完成的工作、验证方法和遗留问题。", job.addressed_as, job.position, job.stage, job.prompt, prior, if job.edit {
+    let text=format!("你是成员 {}，职位：{}，执行顺序：{}。你的当前任务是：\n{}{}\n{}\n请报告实际完成的工作、验证方法和遗留问题。", job.addressed_as, job.position, job.stage, job.prompt, prior, if job.edit && job.actor!=Actor::Api {
         "只能修改当前独立工作树，禁止推送、部署、修改凭据或安装依赖。"
     }else {
         "此任务是只读任务。"
     });
-    let spec=process::launch(&app.cfg, job.actor, text, job.edit)?;
+    let mut text=if probe {job.prompt.clone()} else {text};
+    if !probe && (job.actor==Actor::Api || (job.actor==Actor::Agy && !job.edit)) {
+        let files=process::git(&root,&["ls-files"]).await.unwrap_or_default();
+        let status=process::git(&root,&["status","--short","--branch"]).await.unwrap_or_default();
+        text.push_str(&format!("\n项目文件列表（节选）\n{}\nGit 状态\n{}",clip(&files,5000),clip(&status,2000)));
+    }
+    if job.actor==Actor::Api {
+        let (text,usage)=crate::curl::chat(app,&job.profile,&json!([{"role":"user","content":text}])).await?;
+        return Ok(Outcome{text,usage,..Default::default()})
+    }
+    let cwd=if job.actor==Actor::Agy && !job.edit {isolated.path()} else {root.as_path()};
+    run_cli_at(app,job,text,cwd,job.edit && !probe).await
+}
+
+async fn run_cli_at(app:&App,job:&Job,text:String,root:&std::path::Path,edit:bool)->Result<Outcome> {
+    let spec=process::launch(&app.config(), job.actor, &job.profile, text, edit)?;
     let mut cmd=tokio::process::Command::new(std::env::current_exe()?);
     cmd.arg("--agent-host").current_dir(&root).kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.env_remove("MOLTBOOK_API_KEY");
-    if !app.cfg.api_key_env.is_empty() {cmd.env_remove(&app.cfg.api_key_env);}
+    if !app.config().api_key_env.is_empty() {cmd.env_remove(&app.config().api_key_env);}
     let mut child=cmd.spawn()?;let pid=child.id().context("CLI 进程未启动")?;
-    let _tree=process::Tree::attach(pid)?;
+    let _tree=process::Tree::attach(pid).context("无法将执行进程加入 Windows Job Object")?;
     app.change(|s| {s.get_mut(job.id)?.pid=Some(pid);Ok(())})?;
     let bytes=serde_json::to_vec(&spec)?;
     let mut stdin=child.stdin.take().context("缺少进程输入管道")?;
@@ -249,14 +263,22 @@ async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
     let mut log=OpenOptions::new().create(true).append(true).open(file)?;
     let mut out=Outcome::default();
     let mut diagnostics=VecDeque::new();
-    let mut protocol_error=false;
+    let mut protocol_error=None;
     while let Some((stream, line))=rx.recv().await {
         let summary=if stream=="stdout" {match serde_json::from_str::<Value>(&line) {
                 Ok(v)=> {
-                    if v["type"]=="turn.failed" || (v["type"]=="result" && v["is_error"]==true) {
-                        protocol_error=true;
+                    if v["type"]=="turn.failed" || (v["type"]=="result" && v["is_error"]==true) || (v["event"]=="result" && v["result"]["is_error"]==true) {
+                        protocol_error=Some(clip(v["error"]["message"].as_str().or(v["result"]["error"].as_str()).or(v["result"].as_str()).unwrap_or("模型返回失败"),1000));
                     }
-                    stream_event(job.actor, &v, &mut out)
+                    if job.actor==Actor::Agy && v["event"]=="result" {
+                        out.text=clip(v["result"]["response"].as_str().unwrap_or(""),24000);
+                        out.usage=usage(&v["result"]);
+                        clip(&out.text,1800)
+                    } else if v["type"]=="error" {
+                        let message=clip(v["message"].as_str().unwrap_or("模型错误"),800);
+                        if diagnostics.len()>=3 {diagnostics.pop_front();}
+                        diagnostics.push_back(message.clone());message
+                    } else { stream_event(job.actor, &v, &mut out) }
                 },
                 Err(_)=>clip(&line, 1200),
             }
@@ -276,18 +298,19 @@ async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
         j.usage=out.usage.clone();
         Ok(())
     })?;
-    ensure!(status.success() && !protocol_error, "CLI 执行失败 ({:?}) {}", status.code(), diagnostics.into_iter().collect::<Vec<_>>().join(" "));
+    ensure!(status.success() && protocol_error.is_none(), "{:?} 调用失败（退出码 {:?}）{} {}",job.actor,status.code(),protocol_error.unwrap_or_default(),diagnostics.into_iter().collect::<Vec<_>>().join(" "));
     ensure!(!out.text.is_empty(), "CLI 已退出，未收到最终结果；请检查事件日志及 CLI 版本");
-    if job.edit||job.workspace.is_some() {
+    if edit {
         out.changes=clip(&process::git(&root, &["status", "--short", "--branch"]).await?, 6000);
     }
     Ok(out)
 }
 pub fn new_cycle(s:&mut State, app:&App, phase:&str)->Result<()> {
-    app.cfg.phase_ready(phase)?;
+    app.config().phase_ready(phase)?;
     ensure!(s.current().is_none(), "当前周期尚未结束");
     ensure!(matches!(phase, "iteration"|"research"), "无效阶段");
-    let lead=s.team.iter().find(|m|m.engine==Actor::Lead).context("缺少统筹成员")?.clone();
+    let lead=s.team.iter().find(|m|m.id==LEAD_ID).context("缺少统筹成员")?.clone();
+    process::ready(&app.config(),lead.engine,&lead.profile)?;
     let id=s.id();
     s.cycles.push(Cycle {
         id,
@@ -299,12 +322,12 @@ pub fn new_cycle(s:&mut State, app:&App, phase:&str)->Result<()> {
         workspace:None
     });
     let (role, prompt)=if phase=="iteration" {
-        ("plan", format!("依据项目状态为此目标制定可验收的任务并派单：{}", app.cfg.iteration_goal))
+        ("plan", format!("依据项目状态为此目标制定可验收的任务并派单：{}", app.config().iteration_goal))
     }
     else {
-        ("research", format!("接续最近的探索线索，整理本次信息检索来源、可信度和待查问题。范围：{:?}；关键词：{}", app.cfg.research_scope, app.cfg.research_query))
+        ("research", format!("接续最近的探索线索，整理本次信息检索来源、可信度和待查问题。范围：{:?}；关键词：{}", app.config().research_scope, app.config().research_query))
     };
-    s.job(&lead, prompt, role, None, Some(id), phase=="iteration" && app.cfg.allow_cycle_edits, None);
+    s.job(&lead, prompt, role, None, Some(id), phase=="iteration" && app.config().allow_cycle_edits, None);
     s.event(format!("周期 #{id} 开始"));
     Ok(())
 }
@@ -321,9 +344,9 @@ fn close_cycle(s:&mut State, app:&App, c:&Cycle) {
     }
     s.next_phase=if c.phase=="iteration" {"research"}else {"iteration"}.into();
     let wait=if c.phase=="iteration" {
-        app.cfg.iteration_interval_secs
+        app.config().iteration_interval_secs
     }else {
-        app.cfg.research_interval_secs
+        app.config().research_interval_secs
     };
     s.next_at=now().saturating_add(wait.unwrap_or(0));
     s.event(format!("周期 #{} 已归档", c.id));
@@ -354,7 +377,7 @@ fn auto_due(s: &State, quiet: bool) -> bool {
 
 fn tick(app:&App)->Result<Option<Job>> {
     // With a monetary ceiling, settle one call's reported cost before authorizing the next.
-    let limit = if app.cfg.daily_reported_usd_limit.is_some() { 1 } else { app.cfg.max_parallel_tasks };
+    let limit = if app.config().daily_reported_usd_limit.is_some() { 1 } else { app.config().max_parallel_tasks };
     {
         let s = app.state.lock().unwrap();
         if s.mode != "ready" { return Ok(None); }
@@ -378,7 +401,7 @@ fn tick(app:&App)->Result<Option<Job>> {
             }
             if group.iter().all(|j|matches!(j.status.as_str(), "done"|"superseded")) {
                 if c.phase=="iteration" && c.step!="review" {
-                    let lead=s.team.iter().find(|m|m.engine==Actor::Lead).unwrap().clone();
+                    let lead=s.team.iter().find(|m|m.id==LEAD_ID).unwrap().clone();
                     s.job(&lead, "审查本轮实际结果，列出验证证据、遗留问题和下一轮目标。".into(), "review", None, Some(c.id), false, c.workspace.clone());
                     s.cycles.last_mut().unwrap().step="review".into();
                 } else {close_cycle(s, app, &c);}
@@ -386,7 +409,7 @@ fn tick(app:&App)->Result<Option<Job>> {
         }
         if let Some(index)=next_job(s, quiet, limit) {
             if s.day!=now()/86400 {s.day=now()/86400;s.daily=0;}
-            if let Some(cap)=app.cfg.daily_reported_usd_limit {
+            if let Some(cap)=app.config().daily_reported_usd_limit {
                 let mut used=0.0;let mut unknown=false;
                 for job in s.jobs.iter().filter(|j|j.started.is_some_and(|t|t/86400==s.day)) {
                     match job.usage.usd {Some(v)=>used+=v, None=>unknown=true}
@@ -402,8 +425,8 @@ fn tick(app:&App)->Result<Option<Job>> {
                 }
             }
             let c=s.jobs[index].cycle;
-            let exhausted=app.cfg.max_calls_per_day.is_some_and(|n|s.daily>=n) ||
-            (c.is_some() && app.cfg.max_calls_per_cycle.is_some_and(|n|s.jobs.iter().filter(|j|j.cycle==c && j.started.is_some()).count()>=n as usize));
+            let exhausted=app.config().max_calls_per_day.is_some_and(|n|s.daily>=n) ||
+            (c.is_some() && app.config().max_calls_per_cycle.is_some_and(|n|s.jobs.iter().filter(|j|j.cycle==c && j.started.is_some()).count()>=n as usize));
             if exhausted {
                 s.mode="paused".into();
                 s.event("已达到派单次数上限，队列已暂停");
@@ -434,7 +457,7 @@ fn complete(app:&App, job:&Job, result:Result<Outcome>)->Result<()> {
                 j.usage=out.usage;
                 j.exit_code=out.exit;
                 j.changes=out.changes;
-                let allow=job.actor==Actor::Lead && matches!(job.role.as_str(), "direct"|"plan");
+                let allow=job.member_id==LEAD_ID && matches!(job.role.as_str(), "direct"|"plan");
                 let assignments=(||->Result<Vec<(Member, String)>> {
                     ensure!(out.dispatch.len()<=32, "单批派单最多 32 项");
                     ensure!(allow||out.dispatch.is_empty(), "总结阶段禁止继续派单");
@@ -442,7 +465,7 @@ fn complete(app:&App, job:&Job, result:Result<Outcome>)->Result<()> {
                     for msg in &out.dispatch {
                         let(original, text)=address(msg, &out.roster)?;
                         let m=s.team.iter().find(|m|m.id==original.id).context("投递时的成员已不存在")?;
-                        ensure!(m.engine!=Actor::Lead, "统筹不能向自己递归派单");
+                        ensure!(m.id!=LEAD_ID, "统筹不能向自己递归派单");
                         tasks.push((original.clone(), text));
                     }
                     Ok(tasks)
@@ -483,17 +506,21 @@ fn complete(app:&App, job:&Job, result:Result<Outcome>)->Result<()> {
         s.event(format!("任务 #{} · {}", job.id, status));
         if s.mode=="pausing" && !s.jobs.iter().any(|j|j.status=="running") {s.mode="paused".into();}
         Ok(())
-    })
+    })?;
+    if let Err(e)=crate::members::archive(app,job.id) {
+        app.change(|s|{s.event(format!("任务 #{} 已保存到数据库，成员目录写入失败：{e:#}",job.id));Ok(())})?;
+    }
+    Ok(())
 }
 async fn execute(app:&App, job:&Job)->Result<Outcome> {
     let work=async {
-        if job.actor==Actor::Lead {
+        if job.member_id==LEAD_ID && job.role!="probe" {
             coordinate(app, job).await
         }else {
             run_cli(app, job).await
         }
     };
-    let timed=timeout(Duration::from_secs(app.cfg.task_timeout_secs.max(1)), work);
+    let timed=timeout(Duration::from_secs(app.config().task_timeout_secs.max(1)), work);
     tokio::pin!(timed);
     loop {tokio::select!{
             result=&mut timed=>return result.context("任务超时")?,

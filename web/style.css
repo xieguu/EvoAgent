@@ -21,3 +21,5 @@
 .setup-panel .copy{line-height:1.65}
 .setup-panel .error:empty{display:none}
 .setup-panel .primary{justify-self:start;margin-top:6px}
+
+.model-fields{display:grid;gap:10px}.inputs [hidden]{display:none!important}.inputs details textarea{margin-top:8px}.inputs details summary{cursor:pointer}.probe-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12rem;overflow:auto;color:var(--ink)}.member-setting .actions{flex-wrap:wrap}.inputs .check input{width:auto}
