@@ -148,7 +148,7 @@ impl Tree {
 
 pub async fn git(root:&Path, args:&[&str])->Result<String> {
     let mut cmd=tokio::process::Command::new("git");
-    let child=cmd.current_dir(root).env_remove("MOLTBOOK_API_KEY").env("GIT_TERMINAL_PROMPT", "0").args(args).kill_on_drop(true)
+    let child=cmd.current_dir(root).env_remove("MOLTBOOK_API_KEY").env_remove("BRAVE_SEARCH_API_KEY").env("GIT_TERMINAL_PROMPT", "0").args(args).kill_on_drop(true)
     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let out=tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output()).await??;
     ensure!(out.status.success(), "Git: {}", String::from_utf8_lossy(&out.stderr));

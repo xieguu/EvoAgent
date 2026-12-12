@@ -9,7 +9,7 @@ function settingsPage(){
         '</div></div><div class="actions"><button class="outline" data-rename="'+esc(m.id)+'">编辑成员</button>'+
         '<button class="outline" data-probe="'+esc(m.id)+'">测试响应</button></div></div>').join('');
     return pageHead('系统设置','配置团队、会话权限和本机自动化。')+
-        '<div class="pagegrid">'+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
+        '<div class="pagegrid">'+themePanel()+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
         '<p class="copy">执行顺序按数字从小到大排列，按序并行时同号成员一起运行。成员配置和任务结果保存在项目目录中的 @成员名 文件夹。</p></section>'+
         '<section class="panel">'+head('settings','本机配置','<button class="outline" data-config>编辑配置</button>')+
         settingRow('程序版本',db.version)+settingRow('项目目录',db.root)+settingRow('并发上限',c.daily_reported_usd_limit?'1（费用逐项结算）':c.max_parallel_tasks)+
@@ -60,9 +60,10 @@ function editMember(id){
         inputField('call-model','模型名称',p.model,'placeholder="CLI 留空使用本机默认模型"')+
         '<div class="model-fields" data-for="Codex">'+inputField('call-provider','模型提供方',p.provider,'placeholder="例如 agentrouter"')+
         inputField('call-effort','推理强度',p.effort,'placeholder="例如 high、xhigh、max，由模型决定"')+
-        '<details><summary>从 Codex 启动命令提取参数</summary><label>现有命令<textarea id="import-command" rows="2" placeholder="codex.cmd -c model_provider=&quot;agentrouter&quot; -m gpt-6.2-sol -c model_reasoning_effort=&quot;max&quot;"></textarea></label>'+
+        '<details><summary>从 Codex 启动命令提取参数</summary><label>现有命令<textarea id="import-command" rows="2" placeholder="codex.cmd -c model_provider=&quot;agentrouter&quot; -m your-model-id -c model_reasoning_effort=&quot;max&quot;"></textarea></label>'+
         '<button type="button" class="outline" data-import-command>提取入口和模型参数</button><p class="copy" id="import-note">任务权限由只读或独立工作树模式决定。</p></details></div>'+
         '<div class="model-fields" data-for="Api">'+'<label>请求协议<select id="call-protocol">'+Object.entries(protocols).map(([k,[t]])=>'<option value="'+k+'">'+t+'</option>').join('')+'</select></label>'+
+        '<button class="outline" type="button" data-gemini-preset>填入 Gemini 4 Neon xhigh 网关</button><p class="copy">仅填入地址、模型与协议。密钥请单独输入或沿用同一服务已保存的凭据。</p>'+
         inputField('call-endpoint','API 基础 URL',p.endpoint,'placeholder="https://服务地址/v1"')+'<p id="wire-preview" class="copy"></p>'+
         inputField('call-key','API 密钥','','type="password" autocomplete="new-password" placeholder="'+(p.credential?'已保存，同一服务可沿用':'留空时使用匹配的本机凭据')+'"')+
         (p.credential?'<label class="check"><input type="checkbox" id="clear-key">清除已保存的密钥</label>':'')+'</div>'+
@@ -162,26 +163,77 @@ async function saveConfig(){
 }
 
 let roomData=null,roomViewKey='',roomTeamKey='',roomRequest=null,roomLimit=60,roomDraft='',roomTarget='*';
-let roomError='';
+let roomError='',roomSource='auto',roomDelay=0,roomPasses=1,hiddenView=false;
+const sourceNames={auto:'自动识别',off:'关闭',moltbook:'Moltbook 论坛',github:'GitHub 仓库',web:'网页 / 百科'};
+const lookupLabel=k=>({moltbook:'Moltbook',github:'GitHub',web:'网页'})[k]||'';
+function refsFor(job){
+    if(!job?.sources?.length)return '';
+    const list=job.sources.map((s,i)=>{
+        let url;try{url=new URL(s.url);}catch{return '';}
+        if(url.protocol!=='https:'||url.username||url.password)return '';
+        return '<a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">['+(i+1)+'] '+esc(s.title||url.hostname)+'</a>';
+    }).join('');
+    return '<details class="citations"><summary>'+esc(lookupLabel(job.lookup))+' · '+job.sources.length+' 条来源 · '+esc(clock(job.sources[0].retrieved))+'</summary>'+list+'</details>';
+}
+function roomHistoryActions(){
+    if(!roomData)return;
+    const box=$('room-history');if(!box)return;
+    box.innerHTML='<button class="flat" type="button" data-room-switch>'+(hiddenView?'返回会话':'已隐藏 '+Number(roomData.hiddenCount||0))+'</button>'+
+    (roomData.total?'<button type="button" class="flat" data-room-clear>'+(hiddenView?'全部恢复':'清空显示')+'</button>':'');
+}
+function roomFilter(flag){
+    hiddenView=flag;roomLimit=60;roomViewKey='';roomData=null;
+    if($('room-feed'))delete $('room-feed').dataset.loaded;
+    return Promise.resolve(roomRequest).then(()=>refreshRoom());
+}
+function roomQuick(){
+    const box=$('room-message');
+    if(!box)return;
+    if(box.value.trim()){notify('草稿已保留。清空输入框后可填入示例。');return;}
+    if(policy.network===false){notify('请在会话设置开启联网检索');return;}
+    roomMode='discussion';roomSchedule='parallel';roomSource='moltbook';roomDelay=1;roomTarget='*';roomPasses=1;
+    box.value=roomDraft='各自查询 Moltbook 论坛的信息，1 分钟后发总结。';
+    $('room-target').value='*';$('room-delay').value=1;syncRoomOptions();box.focus();
+}
+function roomInfo(item){
+    if(item.kind==='timer')return '定时任务';
+    if(item.kind==='progress')return '检索进展';
+    if(item.kind==='snapshot')return '任务快照';
+    return [item.kind==='error'?'未完成':'',item.due&&item.kind==='reply'?'定时总结':'',historyLabel(item)].filter(Boolean).join(' · ')||roomKinds[item.kind]||'会话';
+}
+function showCountdown(){
+    for(const el of document.querySelectorAll('[data-countdown]')){
+        const left=Math.max(0,Number(el.dataset.countdown)-Math.floor(Date.now()/1000));
+        el.textContent=left?'剩余 '+Math.floor(left/60)+' 分 '+(left%60)+' 秒':(db?.state.mode==='ready'?'已到时，等待结果':'已到时，待恢复');
+    }
+}
+setInterval(showCountdown,1000);
+
 const roomKinds={user:'话题',reply:'成员发言',snapshot:'任务快照',report:'统筹汇报',error:'未完成'};
 
 function roomPage(){
     roomTeamKey='';
     return pageHead('会话记录','与全体成员或单个成员自由讨论，也可以直接安排任务。')+
       '<div id="room-pane" class="room-layout"><section class="panel room-thread">'+
-      head('team','会话记录','<span id="room-count" class="meta"></span>')+
+      head('team','会话记录','<div class="room-actions"><span id="room-count" class="meta"></span><div id="room-history"></div></div>')+
       '<div class="error" id="room-error" role="status"></div><div id="room-feed" role="log" aria-live="off"></div>'+
       '<div id="room-pending" role="status" class="meta"></div>'+
       '<form id="room-compose"><div class="room-options">'+
       optionField('room-mode','会话模式',modeNames,roomMode)+optionField('room-plan','运行方式',scheduleNames,roomSchedule)+
-      '<label>发给<select id="room-target" required></select></label></div><div class="meta" id="room-hint"></div>'+
+      '<label>发给<select id="room-target" required></select></label></div>'+
+      '<div class="room-options room-toolset">'+optionField('room-source','联网检索',sourceNames,roomSource)+
+      '<label>定时总结（分钟后）<input id="room-delay" type="number" value="'+Number(roomDelay)+'" min="0" max="1440" step="1" required></label>'+
+      optionField('room-passes','讨论轮数',{'1':'1 轮','2':'2 轮','3':'3 轮','4':'4 轮'},String(roomPasses))+'</div>'+
+      '<div class="meta" id="room-hint"></div>'+
       '<textarea id="room-message" rows="3" aria-label="消息内容" maxlength="8000" required placeholder="输入消息…">'+esc(roomDraft)+'</textarea>'+
-      '<div class="room-sendrow"><label class="check" id="room-access"><input type="checkbox" id="room-edit">允许编辑独立工作树</label>'+
+      '<div class="room-sendrow"><label class="check" id="room-read-access"><input type="checkbox" id="room-read">本次允许 API 读取项目文本</label><label class="check" id="room-access"><input type="checkbox" id="room-edit">允许编辑独立工作树</label>'+
       '<button type="submit" class="primary">'+ico('send')+'<span id="room-send-label">发送</span></button></div></form></section>'+
       '<aside class="panel room-report">'+head('clock','进度汇报')+
       '<div id="room-timing" class="room-timing"></div><div class="actions">'+
       '<button class="outline" data-room-settings>会话设置</button><button class="outline" data-room-report>立即汇报</button></div>'+
       '<p class="copy">开启后由本机服务定时记录。时段内有任务活动时，统筹会结合任务状态和最近的 CLI 输出发言。</p>'+
+      '<div class="room-work"><h3>联网与定时</h3><p class="copy">填 0 时自动识别“1 分钟后发总结”。填写正数可指定时间。保持启动窗口运行，关闭网页也会按时投递。</p>'+
+      '<button class="outline" type="button" data-room-example>填入 Moltbook 一分钟示例</button><p class="copy">Moltbook 默认读取新帖。用「关键词」限定主题。网页模式可读取公开 HTTPS 页面或查询百科。</p>'+go('flow','打开节点工作流')+'</div>'+
       '<h3 class="room-members-title">会话成员</h3><div id="room-members"></div></aside></div>';
 }
 function paintRoom(){
@@ -212,19 +264,25 @@ function paintRoom(){
     const items=roomData.items,feed=$('room-feed'),oldHeight=feed.scrollHeight,oldTop=feed.scrollTop;
     const atEnd=!feed.dataset.loaded || oldHeight-oldTop-feed.clientHeight<45;
     const expanded=Number(feed.dataset.limit||0)>0&&roomLimit>Number(feed.dataset.limit);
-    const kind=item=>[item.kind==='error'?'未完成':'',historyLabel(item)].filter(Boolean).join(' · ')||roomKinds[item.kind]||'会话';
+    const kind=roomInfo;
+    roomHistoryActions();
     const total=roomData.total??items.length;
     const visible=items.slice(-roomLimit);
-    $('room-count').textContent=total+' 条记录';
+    $('room-count').textContent=(hiddenView?'已隐藏 · ':'')+total+' 条记录';
     feed.innerHTML=(total>roomLimit?'<button class="flat room-older" data-room-older>查看更早记录</button>':'')+
         (visible.length?visible.map(item=>'<article class="room-item '+(item.kind==='user'?'room-user':item.kind==='report'?'room-lead':item.kind==='snapshot'?'room-snapshot':'')+'">'+
         '<div class="room-byline"><strong>'+esc(item.author)+'</strong><span>'+esc(kind(item)+(item.audience?' · '+item.audience:''))+'</span><time>'+esc(dateTime(item.time))+'</time></div>'+
         '<div class="room-text">'+(item.kind==='snapshot'?esc(item.text).replace(/^#(\d+)(?= )/gm,'<button class="room-job" data-job="$1">#$1</button>'):esc(item.text))+'</div>'+
-        (item.job?'<button class="flat" data-job="'+Number(item.job)+'">查看任务 #'+Number(item.job)+'</button>':'')+'</article>').join(''):
+        (item.job?refsFor(jobs.get(item.job)):'')+
+        '<div class="room-item-foot">'+(item.job?'<button class="flat" data-job="'+Number(item.job)+'">查看任务 #'+Number(item.job)+'</button>':'')+
+        (item.kind==='reply'&&item.job&&!hiddenView?'<button class="flat" data-room-next="'+Number(item.job)+'">继续追问</button>':'')+
+        '<button class="flat" data-room-hide="'+Number(item.id)+'">'+(hiddenView?'恢复显示':'隐藏')+'</button></div></article>').join(''):
+        hiddenView?'<p class="empty">没有已隐藏的记录。隐藏只改变显示，不影响任务和历史上下文。</p>':
         '<div class="room-empty">'+ico('team')+'<strong>还没有会话记录</strong><p>发起一个话题，或点「立即汇报」查看当前进度。</p></div>');
     feed.scrollTop=expanded?oldTop+feed.scrollHeight-oldHeight:atEnd?feed.scrollHeight:oldTop;
     feed.dataset.loaded='yes';feed.dataset.limit=String(roomLimit);
     paintPending(roomData.pending,jobs);
+    showCountdown();
     $('room-timing').innerHTML='<strong>'+(roomData.enabled?'每 '+Number(roomData.minutes)+' 分钟':'手动汇报')+'</strong><small>'+
         (roomData.enabled?'下次汇报 '+esc(dateTime(roomData.next)):'定时汇报已关闭')+'</small>';
 }
@@ -232,7 +290,7 @@ async function refreshRoom(){
     if(!db)return;
     if(roomRequest)return roomRequest;
     roomRequest=(async()=>{
-        try{const updated=await request('room?limit='+roomLimit+'&revision='+encodeURIComponent(roomData?.token||''));if(updated)roomData=updated;roomError='';}
+        try{const filter=hiddenView;const updated=await request('room?limit='+roomLimit+'&hidden='+filter+'&revision='+encodeURIComponent(roomData?.token||''));if(updated&&filter===hiddenView)roomData=updated;roomError='';}
         catch(e){roomError='读取会话失败。'+e.message;}
         updatePolicy();
         paintRoom();
@@ -258,8 +316,12 @@ function roomSettings(){
         '<p class="copy">按序并行会等待同号成员全部完成，再运行下一个数字。所有模式均受本机并发上限约束。</p>'+
         optionField('policy-permission','手动任务权限',permissionNames,p.permission)+
         '<p class="copy">适用于会话任务、项目总览和运行控制。自动迭代的编辑权限请在「自动运行配置」中单独设置。</p>'+
+        policyCheck('policy-network','允许会话与节点工作流联网检索',p.network!==false)+
+        '<p class="copy">讨论和只读任务均可检索，与编辑权限独立。按需将公开检索词发给来源，并将摘录交给所选模型。模型接口、论坛页和自动探索另行配置。</p>'+
+        policyCheck('policy-read','允许在只读任务中单次授权 API 读取项目文件',p.curlRead)+
+        '<p class="copy">开放后还需在会话或节点工作流勾选。本机将所选项目的目录和读取的文本交给 API，限 8 轮。只读无需 Git，讨论不读取项目。</p>'+
         policyCheck('policy-curl','允许 API（curl）通过本地代理编辑独立工作树',p.curlWrite)+
-        '<p class="copy">已授权任务可将选取的文本发给配置的 API，每项最多请求 8 次。需有 Git 提交，改动保存在独立工作树。关闭后仅返回文本。</p>'+
+        '<p class="copy">已授权任务可将选取的文本发给配置的 API，每项最多请求 8 次。需有 Git 提交，改动保存在独立工作树。关闭后仍可联网，但不写文件。</p>'+
         policyCheck('policy-follow','允许讨论中的成员通过 @ 继续交流',p.followups)+
         '<label class="check"><input type="checkbox" id="room-enabled" '+(roomData.enabled?'checked':'')+'>开启定时汇报</label>'+
         inputField('room-minutes','汇报间隔（分钟）',roomData.minutes,'type="number" min="1" max="1440" step="1" required')+
@@ -270,6 +332,7 @@ function roomSettings(){
 const modeNames={discussion:'讨论',task:'任务'};
 const scheduleNames={staged:'按序并行',parallel:'全员并行',serial:'逐个运行'};
 const permissionNames={read:'只读',ask:'每次勾选授权',worktree:'默认允许编辑独立工作树'};
+let roomRead=false;
 let policy=null,roomMode='discussion',roomSchedule='staged',roomEdit=false;
 const canEdit=()=>['ask','worktree'].includes(policy?.permission);
 const defaultEdit=()=>policy?.permission==='worktree';
@@ -278,6 +341,7 @@ function applyPolicy(next){
     if(!next)return;
     const old=policy;
     policy=next;
+    if(!next.curlRead)roomRead=false;
     if(next.mode!==old?.mode)roomMode=next.mode;
     if(next.schedule!==old?.schedule)roomSchedule=next.schedule;
     if(next.permission!==old?.permission){
@@ -305,7 +369,7 @@ function policySummary(){
         (ready?'<div class="policy-grid">'+
         settingRow('默认会话',modeNames[policy.mode]+' · '+scheduleNames[policy.schedule])+
         settingRow('手动任务',permissionNames[policy.permission])+
-        settingRow('API（curl）',policy.curlWrite?'授权后可编辑':'仅文本')+
+        settingRow('联网检索',policy.network?'按需开启':'已禁用')+settingRow('API 只读工具',policy.curlRead?'每次单独授权':'关闭')+settingRow('API 编辑工具',policy.curlWrite?'授权后可编辑':'不写文件')+
         settingRow('讨论追问',policy.followups?'允许':'关闭')+
         settingRow('进度汇报',roomData.enabled?'每 '+roomData.minutes+' 分钟':'手动汇报')+
         '<div class="actions"><button class="outline" data-room-report>立即汇报</button>'+go('room','查看会话')+'</div></div>':
@@ -319,18 +383,22 @@ function policyCheck(id,title,value){
 }
 function policyFromForm(){
     return {mode:$('policy-mode').value,schedule:$('policy-plan').value,permission:$('policy-permission').value,
-        curlWrite:$('policy-curl').checked,followups:$('policy-follow').checked};
+        network:$('policy-network').checked,curlRead:$('policy-read').checked,curlWrite:$('policy-curl').checked,followups:$('policy-follow').checked};
 }
 function manualPermission(){
     return (canEdit()?policyCheck('edit-mode','允许编辑独立工作树',edit):'<span class="meta">手动任务只读</span>')+
-        '<span class="meta">API（curl）'+(canEdit()&&policy.curlWrite?'授权后可编辑':'仅返回文本')+'</span>';
+        '<span class="meta">API（curl）'+(canEdit()&&policy.curlWrite?'授权后可编辑':'不写文件')+'</span>';
 }
 function changeRoomOptions(el){
     switch(el.id){
-        case 'room-target':roomTarget=el.value;paintRoom();return;
-        case 'room-mode':roomMode=el.value;roomEdit=defaultEdit();break;
+        case 'room-target':roomRead=false;roomTarget=el.value;paintRoom();return;
+        case 'room-mode':roomRead=false;roomMode=el.value;roomEdit=defaultEdit();break;
         case 'room-plan':roomSchedule=el.value;break;
-        case 'room-edit':roomEdit=el.checked;break;
+        case 'room-read':roomRead=el.checked;break;
+        case 'room-edit':roomRead=false;roomEdit=el.checked;break;
+        case 'room-source':roomSource=el.value;break;
+        case 'room-delay':roomDelay=Number(el.value);break;
+        case 'room-passes':roomPasses=Number(el.value);break;
         default:return;
     }
     syncRoomOptions();
@@ -340,8 +408,17 @@ function syncRoomOptions(){
     $('room-mode').value=roomMode;
     $('room-plan').value=roomSchedule;
     $('room-plan').disabled=single;
-    $('room-access').hidden=!task||!canEdit();
-    $('room-edit').checked=task&&roomEdit&&canEdit();
+    $('room-source').disabled=policy?.network===false;
+    $('room-source').value=policy?.network===false?'off':roomSource;
+    $('room-passes').disabled=task;
+    $('room-passes').value=task?'1':String(roomPasses);
+    const members=db.state.team.filter(m=>!single||m.id===roomTarget);
+    const editAllowed=task&&canEdit()&&(policy?.curlWrite||members.some(m=>m.engine!=='Api'));
+    $('room-access').hidden=!editAllowed;
+    $('room-edit').checked=editAllowed&&roomEdit;
+    const readAllowed=task&&policy?.curlRead&&!$('room-edit').checked&&members.some(m=>m.engine==='Api');
+    $('room-read-access').hidden=!readAllowed;
+    $('room-read').checked=!!(readAllowed&&roomRead);
     $('room-send-label').textContent=task?'发送任务':'发送消息';
     const plan=single?'仅发送给所选成员。':{
         staged:'从小到大执行，同号并行，上一组完成后再继续。',
@@ -350,15 +427,17 @@ function syncRoomOptions(){
     }[roomSchedule];
     const editing=roomEdit&&canEdit()&&(policy.curlWrite||db.state.team.some(m=>(!single||m.id===roomTarget)&&m.engine!=='Api'));
     const access=task?((editing?'允许编辑独立工作树。':'本次只读。')+
-        (policy?.curlWrite&&roomEdit&&canEdit()?'API 由本地代理执行。':'API 仅返回文本。')):
+        (policy?.curlWrite&&roomEdit&&canEdit()?'API 可使用本地文件工具。':$('room-read').checked?'本轮 API 可读取项目文本。':members.some(m=>m.engine==='Api')?(policy.curlRead&&!editing?'勾选下方选项可授权读取项目文本。':policy.curlWrite?'本轮未授权 API 编辑。':'API 文件权限请在会话设置中开启。'):'')):
         '自由讨论，不受职位限制，不执行任务。'+(!single&&policy?.followups?'可通过 @ 追问。':'');
     const cap=db.settings.daily_reported_usd_limit?1:db.settings.max_parallel_tasks;
     const bound=single||roomSchedule==='serial'?'':' 本机最多同时运行 '+cap+' 项。';
-    $('room-hint').textContent=access+plan+bound;
+    const source=policy?.network===false?'联网权限已关闭。':roomSource==='off'?'本轮关闭检索。':roomSource==='auto'?'按提问自动检索。':'使用 '+sourceNames[roomSource]+'。';
+    const extra=roomPasses>1&&!task?'每人发言 '+roomPasses+' 轮，逐轮计费。':'';
+    $('room-hint').textContent=access+source+plan+bound+extra;
 }
 function historyLabel(t){
     if(t.kind==='report')return '进度汇报';
-    return [modeNames[t.mode],t.single?'单人':scheduleNames[t.schedule],t.round?'批次 '+String(t.round).slice(0,8):'',
+    return [modeNames[t.mode],t.passes>1&&t.pass?'第 '+t.pass+' / '+t.passes+' 轮':'',lookupLabel(t.lookup),t.single?'单人':scheduleNames[t.schedule],t.round?'批次 '+String(t.round).slice(0,8):'',
         t.stage>0?'顺序 '+t.stage:'',t.mode==='task'&&typeof t.edit==='boolean'?(t.edit?'已授权编辑':'只读'):''].filter(Boolean).join(' · ');
 }
 function paintPending(turns,jobs){
@@ -370,6 +449,8 @@ function paintPending(turns,jobs){
         const name=getMember(turn.member)?.name||turn.member;
         groups.get(key).push('<span class="'+(status==='running'?'busy':'')+'">'+esc(name)+' · '+esc(label[status]||'等待中')+'</span>');
     }
-    $('room-pending').innerHTML=(db.state.mode!=='ready'?'<div class="actions">调度已暂停，消息将排队。'+btn('resume','outline','恢复派单')+'</div>':'')+
+    const timers=new Map(turns.filter(t=>t.due).map(t=>[t.round,t.due]));
+    const clocks=[...timers].map(([key,due])=>'<div class="pending-row timer-row"><b>定时总结 · '+esc(dateTime(due))+'</b><span data-countdown="'+Number(due)+'"></span><button type="button" class="flat" data-room-cancel="'+esc(key)+'">取消批次</button></div>').join('');
+    $('room-pending').innerHTML=clocks+(db.state.mode!=='ready'?'<div class="actions">调度已暂停，消息将排队。'+btn('resume','outline','恢复派单')+'</div>':'')+
         Array.from(groups,([key,people])=>'<div class="pending-row"><b>'+esc(key)+'</b>'+people.join('')+'</div>').join('');
 }

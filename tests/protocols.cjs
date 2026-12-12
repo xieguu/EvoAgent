@@ -6,7 +6,7 @@ const http = require('node:http');
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const root = path.resolve(__dirname,'..');
-const exe = path.resolve(process.argv[2] || path.join(root,'runtime',process.arch==='ia32'?'win-x86':'win-x64','evoagent.exe'));
+const exe = path.resolve(process.argv[2] || path.join(root,'runtime','win-x64','evoagent.exe'));
 const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function api(route,body) {
     const r=await fetch('http://127.0.0.1:47831/api/'+route,{method:body?'POST':'GET',headers:{'X-Evo-Request':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
@@ -56,7 +56,7 @@ async function run(){
         let ready;
         for(let i=0;i<80;i++){if(spawnError)throw spawnError;if(child.exitCode!==null)throw Error('service exited');try{ready=await api('state');break;}catch{await delay(100);}}
         assert.equal(ready?.project,id,'port already in use or service did not start');
-        assert.equal(ready.version,'0.8.0');assert.equal(ready.defaults.codex.effort,'high');assert.equal(ready.defaults.api.protocol,'responses');
+        assert.equal(ready.version,'0.9.0');assert.equal(ready.defaults.codex.effort,'high');assert.equal(ready.defaults.api.protocol,'responses');
         assert.ok(!JSON.stringify(ready).includes('fixture-a'));
         await finish((await api('model-test',{id:'lead-1'})).id);
         for(const [protocol,suffix] of [['chat','chat/completions'],['responses','responses'],['anthropic','messages']]){

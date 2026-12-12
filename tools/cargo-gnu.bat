@@ -1,9 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-set "evoArch=%PROCESSOR_ARCHITECTURE%"
-if defined PROCESSOR_ARCHITEW6432 set "evoArch=%PROCESSOR_ARCHITEW6432%"
-set "evoTarget=i686-pc-windows-gnu"
-if /i "%evoArch%"=="AMD64" set "evoTarget=x86_64-pc-windows-gnu"
+set "evoTarget=x86_64-pc-windows-gnu"
 set "evoToolchain=stable-%evoTarget%"
 set "CARGO_BUILD_TARGET=%evoTarget%"
 

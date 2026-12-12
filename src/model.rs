@@ -143,8 +143,11 @@ pub struct Job {
     pub exit_code:Option<i32>,
     #[serde(default)] pub delivery:Option<crate::room::Delivery>,
     #[serde(default)] pub api_write:bool,
+    #[serde(default)] pub api_read:bool,
     #[serde(default)] pub separate_tree:bool,
     #[serde(default)] pub extra_calls:u32,
+    #[serde(default)] pub sources:Vec<serde_json::Value>,
+    #[serde(default)] pub lookup:crate::online::Source,
     pub changes:String
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -239,9 +242,9 @@ impl State {
             cancel:false,
             pid:None,
             exit_code:None,
-            delivery:None, api_write:edit && self.room.policy.curl_write,
+            delivery:None,api_read:false, api_write:edit && self.room.policy.curl_write,
             separate_tree:edit && member.engine==Actor::Api && member.id!=LEAD_ID,
-            extra_calls:0, changes:String::new()
+            extra_calls:0, sources:vec![],lookup:crate::online::Source::Off, changes:String::new()
         });
         self.event(format!("已将任务 #{id} 投递给 @{}", member.name));
         id

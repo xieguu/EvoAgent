@@ -4,7 +4,7 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process');
 const {randomUUID}=require('node:crypto');
 const http=require('node:http'), assert=require('node:assert/strict');
-const repo=path.resolve(__dirname,'..'), exe=path.resolve(process.argv[2]||path.join(repo,'runtime',process.arch==='ia32'?'win-x86':'win-x64','evoagent.exe'));
+const repo=path.resolve(__dirname,'..'), exe=path.resolve(process.argv[2]||path.join(repo,'runtime','win-x64','evoagent.exe'));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 const base='http://127.0.0.1:47832/api/';
 async function api(route,body){
@@ -68,7 +68,7 @@ async function main(){
   }
   async function stop(){if(proc && proc.exitCode===null&&!proc.signalCode){const ended=new Promise(r=>proc.once('exit',r));proc.kill();await ended;}}
   const member=(id,name,stage,position)=>api('member',{id,name,stage,position,engine:'Api',profile:{endpoint:url,model:name,protocol:'chat'}});
-  const policy={mode:'discussion',schedule:'staged',permission:'ask',curlWrite:false,followups:false};
+  const policy={mode:'discussion',schedule:'staged',permission:'ask',curlWrite:false,curlRead:false,followups:false,network:true};
   const settings=over=>api('room/settings',{requestId:randomUUID(),policy:Object.assign(policy,over)});
   const send=(text,p={})=>api('room/message',{requestId:randomUUID(),target:'*',text,...p});
   const drain=()=>until(async()=>{const r=await api('room');return !r.pending.length&&r;},'队列未完成');
@@ -78,7 +78,7 @@ async function main(){
   const jobs=async()=> (await api('state')).state.jobs;
   try{
     await start();
-    assert.equal((await api('state')).version,'0.8.0');
+    assert.equal((await api('state')).version,'0.9.0');
     assert.equal((await api('room')).items[0].text,'保留记录');
     assert.equal((await api('room')).minutes,7);
     await member('lead-1','L',10,'ROLE-LEAD');await member('worker-1','A',2,'ROLE-WRITER');await member('worker-2','B',2,'ROLE-REVIEW');

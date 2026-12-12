@@ -1,4 +1,4 @@
-//! Bounded text tools for a private, exclusively owned Git worktree.
+//! Bounded text tools. Editing requires a private Git worktree. Project reads are opt-in.
 use crate::model::{App, Job, Usage};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -318,7 +318,7 @@ fn write(root: &Path, rel: &str, content: &str) -> Result<String> {
     Ok(format!("已写入 {rel}（{} 字节）", content.len()))
 }
 
-fn add(total: &mut Usage, next: Usage) {
+pub(crate) fn add(total: &mut Usage, next: Usage) {
     fn plus(a: Option<u64>, b: Option<u64>) -> Option<u64> {
         match (a, b) {
             (Some(x), Some(y)) => Some(x.saturating_add(y)),
@@ -340,13 +340,41 @@ pub(crate) async fn run(
     prompt: &str,
 ) -> Result<(String, Usage)> {
     ensure!(
-        job.edit && prompt.len() <= 128 * 1024,
-        "未授权编辑或提示过长"
+        (job.edit || job.api_read) && prompt.len() <= 128 * 1024,
+        "未授权文件工具或提示过长"
     );
     let meta = fs::symlink_metadata(root)?;
     ensure!(plain(&meta) && meta.is_dir(), "工作树根目录无效");
     let root = root.canonicalize()?;
-    let mut messages = json!([{"role":"system","content":SYSTEM},{"role":"user","content":prompt}]);
+    let authorize = || -> Result<()> {
+        if job.edit {
+            return crate::engine::check_api_write(app, job.id);
+        }
+        let s = app.state.lock().unwrap();
+        let j = s.get(job.id)?;
+        ensure!(
+            j.status == "running"
+                && !j.cancel
+                && j.api_read
+                && j.role == "room_task"
+                && s.room.policy.curl_read,
+            "API 读取权限已关闭或任务已停止"
+        );
+        Ok(())
+    };
+    let rules = if job.edit {
+        SYSTEM.to_string()
+    } else {
+        format!(
+            "Read only. Never modify files.\n{}",
+            SYSTEM
+                .lines()
+                .filter(|s| !s.starts_with(r#"{"action":"write""#))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let mut messages = json!([{"role":"system","content":rules},{"role":"user","content":prompt}]);
     let mut total = Usage::default();
     let mut log = Vec::<String>::new();
     for step in 0..STEPS {
@@ -354,7 +382,7 @@ pub(crate) async fn run(
         if step > 0 {
             crate::engine::reserve_api_step(app, job.id, &total).with_context(context)?;
         }
-        crate::engine::check_api_write(app, job.id).with_context(context)?;
+        authorize().with_context(context)?;
         let (reply, usage) = crate::curl::chat(app, &job.profile, &messages)
             .await
             .with_context(context)?;
@@ -371,7 +399,9 @@ pub(crate) async fn run(
             .map(str::trim)
             .unwrap_or(raw);
         let action = serde_json::from_str::<Action>(action_text);
+        authorize().with_context(context)?;
         let result = match action {
+            Ok(Action::Write { .. }) if !job.edit => Err(anyhow::anyhow!("本次只读，禁止写入")),
             Ok(Action::List { path }) => list(&root, &path),
             Ok(Action::Read { path }) => resolve(&root, &path, false).and_then(|p| read(&p)),
             Ok(Action::Write { path, content }) => {
@@ -387,7 +417,9 @@ pub(crate) async fn run(
                     Ok(Action::Finish { answer }) => answer,
                     _ => format!("本轮未执行文件操作（非约定 JSON），模型原文：\n{reply}"),
                 };
-                if !log.iter().any(|s| s.starts_with("已写入")) {
+                if !job.edit {
+                    log.push(format!("只读工具共执行 {} 步", step));
+                } else if !log.iter().any(|s| s.starts_with("已写入")) {
                     log.push("未写入文件".into());
                 }
                 return Ok((format!("文件工具记录：{}\n{answer}", log.join("，")), total));

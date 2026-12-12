@@ -1,4 +1,5 @@
 const paths={
+ flow:'<rect x="8" y="2" width="8" height="5" rx="1.3"/><path d="M12 7v5m-7 5v-5h14v5"/><rect x="2" y="17" width="6" height="5" rx="1.3"/><rect x="16" y="17" width="6" height="5" rx="1.3"/>',
  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
  control:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m8 9 3 3-3 3m5 0h3"/>',
  memory:'<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 4 16 4 16 0V6M4 12v6c0 4 16 4 16 0v-6"/>',

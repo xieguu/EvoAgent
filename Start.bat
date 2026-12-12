@@ -35,10 +35,13 @@ exit /b 2
 
 :launch
 pushd "%~dp0" || exit /b 1
-set "evoService=runtime\win-x86\evoagent.exe"
-set "evoArch=%PROCESSOR_ARCHITECTURE%"
-if defined PROCESSOR_ARCHITEW6432 set "evoArch=%PROCESSOR_ARCHITEW6432%"
-if /i "%evoArch%"=="AMD64" set "evoService=runtime\win-x64\evoagent.exe"
+set "evoService=runtime\win-x64\evoagent.exe"
+if /i "%PROCESSOR_ARCHITECTURE%"=="x86" if not defined PROCESSOR_ARCHITEW6432 (
+    echo This release requires 64-bit Windows.
+    popd
+    if defined pauseOnError pause
+    exit /b 1
+)
 if not exist "%evoService%" (
     echo The EvoAgent service is missing. Extract the complete ZIP and try again.
     popd

@@ -30,7 +30,7 @@ try {
     $occupied=$portTest.Connected; $portTest.Close()
     Assert-That (-not $occupied) '测试需要独占 47831，请先关闭正常服务。'
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $subdir = if ($arch -eq 'AMD64') { 'win-x64' } else { 'win-x86' }
+    $subdir = 'win-x64'
     $Exe = Join-Path $Repo "runtime\$subdir\evoagent.exe"
     Assert-That (Test-Path -LiteralPath $Exe) '缺少随包服务，请完整解压。'
     $Node=(Get-Command node.exe -ErrorAction Stop).Source

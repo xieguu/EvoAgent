@@ -98,6 +98,9 @@ async fn coordinate(app:&App, job:&Job)->Result<Outcome> {
     }else {
         "本次仅总结，assignments 必须为空"
     });
+    if job.lookup!=crate::online::Source::Off {
+        evidence=Some(crate::online::collect(app,job).await?);
+    }
     let payload=json!({
         "model":job.profile.model,
         "messages":[{
@@ -268,7 +271,7 @@ pub(crate) fn reserve_api_step(app:&App,id:u64,previous:&Usage)->Result<()> {
         let stop=if s.get(id)?.cancel || s.mode=="stopped" {Some("任务已停止")}
             else if cfg.max_calls_per_day.is_some_and(|n|s.daily>=n)
               || cycle.is_some_and(|c|cfg.max_calls_per_cycle.is_some_and(|n|cycle_calls(s,c)>=u64::from(n))) {
-                Some("文件工具调用已达到派单上限")
+                Some("工具调用已达到派单上限")
             }else if let Some(cap)=cfg.daily_reported_usd_limit{
                 let amount:Option<f64>=s.jobs.iter().filter(|j| j.id==id || j.started.is_some_and(|t|t/86400==s.day))
                     .map(|j|j.usage.usd).sum();
@@ -295,19 +298,31 @@ async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
     let chat=matches!(job.role.as_str(),"discussion"|"report");
     let task=job.role=="room_task";
     let history=crate::room::context(&app.state.lock().unwrap(),job);
+    let evidence=crate::online::collect(app,job).await?;
+    let mut request=job.prompt.clone();
+    if let Some(d)=&job.delivery{
+        if d.passes>1{
+            request.push_str(&format!("\n这是第 {} / {} 轮。结合前面发言补充新内容，最后一轮给出结论。每轮直接给出本轮内容，等待和投递由本机处理。",d.pass,d.passes));
+        }
+        if d.due>0{request.push_str("\n由本机调度器负责准时投递。现在请直接撰写完整的最终总结，忽略原文中的等待要求。不要只回复确认或承诺。");}
+    }
     if chat || probe {
-        let msg=if probe{job.prompt.clone()}else{format!("{history}{}",job.prompt)};
+        let msg=if probe{job.prompt.clone()}else{format!("{history}{request}")};
         let system=if job.role=="report"{"根据提供的日志如实概括进度，不执行任务。"}else{
-            "请自然、直接地回答用户的问题。仅回复对话内容，不调用工具、不派单、不改变文件。"
+            "请自然、直接地回答用户的问题。可使用本机授权的联网检索资料，只参与讨论，不派单或修改文件。"
         };
         if job.actor==Actor::Api{
+            if !evidence.is_empty(){
+                let (text,usage)=crate::curl::sourced(app,job,system,&msg,&evidence).await?;
+                return Ok(Outcome{text,usage,..Default::default()})
+            }
             let messages=if probe{json!([{"role":"user","content":msg}])}else{
                 json!([{"role":"system","content":system},{"role":"user","content":msg}])
             };
             let (text,usage)=crate::curl::chat(app,&job.profile,&messages).await?;
             return Ok(Outcome{text,usage,..Default::default()})
         }
-        let input=if probe{msg}else{format!("{system}\n{msg}")};
+        let input=if probe{msg}else{format!("{system}\n{msg}\n{evidence}")};
         return run_cli_at(app,job,input,isolated.path(),false).await
     }
     if job.edit{
@@ -316,8 +331,19 @@ async fn run_cli(app:&App, job:&Job)->Result<Outcome> {
     }
     let root=prepare_workspace(app,job).await?;
     let prior = handoff(&app.state.lock().unwrap(), job);
-    let mut text=if task {format!("{history}当前任务：\n{}",job.prompt)}
+    let mut text=if task {format!("{history}当前任务：\n{request}")}
         else {format!("成员 {}，职责参考：{}。当前任务：\n{}{}",job.addressed_as,job.position,job.prompt,prior)};
+    if !evidence.is_empty(){
+        if job.actor==Actor::Api && !job.edit && !job.api_read {
+            let (text,usage)=crate::curl::sourced(app,job,"直接回答任务，按来源编号引用。",&text,&evidence).await?;
+            return Ok(Outcome{text,usage,..Default::default()})
+        }
+        text.push_str(&format!("\n{evidence}"));
+    }
+    if job.api_read {
+        let (text,usage)=crate::api_tools::run(app,job,&root,&text).await?;
+        return Ok(Outcome{text,usage,..Default::default()})
+    }
     if job.edit{
         text.push_str("\n只在当前独立工作树内完成任务，不推送、部署、访问凭据或安装依赖。如实说明改动和验证结果。");
     }else if job.actor==Actor::Api{
@@ -347,7 +373,7 @@ async fn run_cli_at(app:&App,job:&Job,text:String,root:&std::path::Path,edit:boo
     let spec=process::launch(&app.config(), job.actor, &job.profile, text, edit, matches!(job.role.as_str(),"discussion"|"report"|"probe"))?;
     let mut cmd=tokio::process::Command::new(std::env::current_exe()?);
     cmd.arg("--agent-host").current_dir(&root).kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.env_remove("MOLTBOOK_API_KEY");
+    cmd.env_remove("MOLTBOOK_API_KEY").env_remove("BRAVE_SEARCH_API_KEY");
     if !app.config().api_key_env.is_empty() {cmd.env_remove(&app.config().api_key_env);}
     let mut child=cmd.spawn()?;let pid=child.id().context("CLI 进程未启动")?;
     let _tree=process::Tree::attach(pid).context("无法将执行进程加入 Windows Job Object")?;

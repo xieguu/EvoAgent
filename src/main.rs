@@ -1,5 +1,6 @@
 mod engine;
 mod room;
+mod online;
 mod api_tools;
 mod curl;
 mod defaults;
@@ -98,8 +99,8 @@ async fn index(Shared(host): Shared<Arc<WebHost>>) -> Response {
 }
 async fn assets(RoutePath(name): RoutePath<String>) -> Response {
     let mime = match name.as_str() {
-        "style.css" => "text/css; charset=utf-8",
-        "icons.js" | "community.js" | "app.js" | "models.js" | "setup.js" => "application/javascript; charset=utf-8",
+        "style.css" | "theme.css" | "flow.css" => "text/css; charset=utf-8",
+        "theme.js" | "flow.js" | "icons.js" | "community.js" | "app.js" | "models.js" | "setup.js" => "application/javascript; charset=utf-8",
         "art.webp" => "image/webp",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -134,12 +135,16 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
     }
     let cfg=app.config();
     let mut snapshot=app.snapshot();
-    let policy=std::mem::take(&mut snapshot.room).policy;
+    let room=std::mem::take(&mut snapshot.room);
+    let policy=room.policy;
+    for j in &mut snapshot.jobs {
+        if room.outbox.contains(&j.id){j.output.clear();}
+    }
     let lead=snapshot.team.iter().find(|m|m.id==LEAD_ID);
     let mut public=serde_json::to_value(&snapshot).expect("serializable state");
     public.as_object_mut().unwrap().remove("room");
     Json(json!({
-        "state":public, "defaults":app.defaults.public(&cfg),
+        "waiting":room.outbox, "state":public, "defaults":app.defaults.public(&cfg),
         "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
         "settings":{
@@ -161,7 +166,11 @@ async fn send(Shared(app):Shared<App>, Json(req):Json<SendMsg>)->Reply {
         let edit=req.edit.unwrap_or(s.room.policy.permission==room::Permission::Worktree);
         ensure!(!edit || s.room.policy.permission!=room::Permission::Read,"手动写入已禁止，请在系统设置修改权限");
         let effective=edit && (m.engine!=Actor::Api || m.id==LEAD_ID || s.room.policy.curl_write);
-        Ok(s.job(&m, text, "direct", None, None, effective, None))
+        let lookup=online::Source::Auto.resolve(&text);
+        ensure!(lookup==online::Source::Off || s.room.policy.network,"请先开启联网检索权限");
+        let id=s.job(&m, text, "direct", None, None, effective, None);
+        s.get_mut(id)?.lookup=lookup;
+        Ok(id)
     })?;Ok(Json(json!({"id":id})))
 }
 #[derive(Deserialize)]struct Action {action:String, id:Option<u64>}
@@ -224,6 +233,11 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                 // A retry must run before any dependent summary or later sibling.
                 let mut replacement=s.jobs.pop().unwrap();
                 replacement.delivery=old.delivery;
+                replacement.lookup=old.lookup;
+                if old.api_read {
+                    ensure!(m.engine==Actor::Api && s.room.policy.curl_read,"API 读取权限已关闭或调用方式已更改，请重新投递");
+                    replacement.api_read=true;
+                }
                 replacement.api_write=old.api_write && s.room.policy.curl_write;
                 replacement.separate_tree=old.separate_tree;
                 if old.actor!=m.engine && old.edit {

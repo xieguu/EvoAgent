@@ -153,3 +153,13 @@ pub async fn probe(Shared(app):Shared<App>, Json(input):Json<TestInput>)->Reply 
     })?;
     Ok(Json(json!({"id":id})))
 }
+
+pub fn sync_order(app:&App){
+    let _guard=app.folder_lock.lock().unwrap();
+    let team=app.state.lock().unwrap().team.clone();
+    for m in team{
+        if let Err(error)=sync_member(&app.root,&m,None){
+            let _=app.change(|s|{s.event(format!("顺序已保存，@{} 目录同步失败：{error}",m.name));Ok(())});
+        }
+    }
+}

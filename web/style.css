@@ -70,3 +70,21 @@
 .side-art{container-type:size}
 .side-art::after{width:min(100%,84cqh);left:50%;transform:translateX(-50%)}
 @media(max-width:640px){nav button{flex:0 0 auto;white-space:nowrap;min-width:74px}nav button span{white-space:nowrap}}
+.room-actions,.room-item-foot,.room-actions>div,.room-work{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.room-item-foot{margin-top:5px}
+.room-actions .flat,.room-item-foot .flat{font-size:12px;padding:4px 2px}
+.room-item-foot button[data-room-hide]{margin-left:auto;color:var(--muted)}
+.room-work{padding:12px 0 18px;border-block:1px solid var(--line);margin-top:18px}
+.room-work h3,.room-work p{margin:3px 0}
+.room-toolset input{background:#10162b;border:1px solid #414c70;border-radius:8px;color:var(--ink);padding:9px 11px;font-size:14px;width:100%;min-width:0}
+.room-toolset select{min-width:0}
+.timer-row{background:#738cff16;border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin-top:8px}
+.timer-row .flat{margin-left:auto}
+.citations{margin:8px 0;color:var(--muted);font-size:13px}
+.citations summary{cursor:pointer}
+.citations a{display:block;margin:4px 0;overflow-wrap:anywhere;color:#99bfff;line-height:1.6}
+[data-theme=light] .citations a{color:var(--blue)}
+[data-theme=light] .room-toolset input{color:var(--ink);background:white;border-color:var(--line)}
+#room-hint{font-size:12px;line-height:1.65}
+#room-feed{max-height:clamp(200px,calc(100vh - 605px),540px)}
+@media(max-width:620px){.room-actions{justify-content:flex-end}.room-actions .meta{display:none}.room-thread .sectiontitle{flex-shrink:0}.room-toolset label:last-child{grid-column:1/-1}}
