@@ -70,7 +70,7 @@ pub fn ready(cfg: &Config, actor: Actor, profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-pub fn launch(cfg:&Config, actor:Actor, profile:&Profile, mut prompt:String, edit:bool)->Result<Launch> {
+pub fn launch(cfg:&Config, actor:Actor, profile:&Profile, mut prompt:String, edit:bool, conversation:bool)->Result<Launch> {
     let (binary, mut args)=resolve(cfg, actor,profile)?;
     match actor {
         Actor::Codex => {
@@ -79,11 +79,18 @@ pub fn launch(cfg:&Config, actor:Actor, profile:&Profile, mut prompt:String, edi
             for (key,val) in [("model_provider",&profile.provider),("model_reasoning_effort",&profile.effort)] {
                 if !val.is_empty() { args.extend(["-c".into(),format!("{key}={}",serde_json::to_string(val)?)]); }
             }
+            if conversation {args.push("--ephemeral".into());}
             args.push("-".into());
         }
         Actor::Claude => {
-            args.extend(["-p","--verbose","--output-format","stream-json","--permission-mode",if edit {"acceptEdits"} else {"plan"},
-                "--tools", if edit {"Read,Glob,Grep,Edit,Write"} else {"Read,Glob,Grep"}].map(String::from));
+            args.extend(["-p","--verbose","--output-format","stream-json"].map(String::from));
+            if conversation {
+                args.extend(["--tools","","--disallowedTools","mcp__*"].map(String::from));
+            } else {
+                args.extend(["--permission-mode",if edit {"acceptEdits"} else {"plan"},
+                    "--tools", if edit {"Read,Glob,Grep,Edit,Write"} else {"Read,Glob,Grep"},
+                    "--disallowedTools","mcp__*"].map(String::from));
+            }
             if !profile.model.is_empty() {args.extend(["--model".into(),profile.model.clone()]);}
         }
         Actor::Agy => {

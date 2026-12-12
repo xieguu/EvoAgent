@@ -45,7 +45,7 @@ if not exist "%evoService%" (
     if defined pauseOnError pause
     exit /b 1
 )
-powershell.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Stop'; try { Add-Type -Path @('room\Room.cs','room\Host.cs') -ReferencedAssemblies @('System.dll','System.Core.dll','System.Web.dll','System.Web.Extensions.dll'); exit [EvoAgentRoom.Host]::Run($env:evoService) } catch { [Console]::Error.WriteLine($_.Exception.GetBaseException().Message); exit 1 }"
+"%evoService%" --launch
 set "result=%errorlevel%"
 popd
 if not "%result%"=="0" if defined pauseOnError pause

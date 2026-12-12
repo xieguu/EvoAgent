@@ -1,5 +1,5 @@
 const demo=document.body.dataset.preview==='yes';
-const pages=[['overview','项目总览','grid'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['tests','模型测试','run'],['settings','系统设置','settings']];
+const pages=[['overview','项目总览','grid'],['room','会话记录','send'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['tests','模型测试','run'],['settings','系统设置','settings']];
 const label={Lead:'API（curl）',Api:'API（curl）',Agy:'agy CLI',Codex:'Codex CLI',Claude:'Claude CLI',ready:'就绪',paused:'已暂停',pausing:'暂停中',stopped:'已停止',queued:'待执行',running:'执行中',done:'已完成',failed:'失败',cancelled:'已终止',interrupted:'已中断',superseded:'已重试',iteration:'项目迭代',research:'信息更新',core:'核心记忆',exploration:'探索记忆'};
 const memNames={core:'核心记忆',iteration:'迭代记忆',exploration:'探索记忆'};
 const actLabels={resume:'启动 / 恢复',pause:'暂停派单',stop:'停止运行',research:'手动信息更新',iteration:'手动项目迭代',end_cycle:'结束当前周期',auto_on:'开启自动循环',auto_off:'关闭自动循环',retry:'重试'};
@@ -11,10 +11,10 @@ const clock=t=>t?new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}):'�
 const dateTime=t=>t?new Date(t*1000).toLocaleString('zh-CN',{hour12:false}):'—';
 const current=s=>s.cycles.findLast(c=>!c.ended);
 const getMember=id=>db.state.team.find(m=>m.id===id);
-const stageOf=m=>(m.id==='lead-1'||m.member_id==='lead-1')?'统筹':'顺序 '+(m.stage??1);
+const stageOf=m=>'顺序 '+(m.stage??1);
 const memberInfo=m=>stageOf(m)+' · '+(m.position||'项目成员');
-const orderedTeam=team=>[...team].sort((a,b)=>(a.id==='lead-1'?0:a.stage??1)-(b.id==='lead-1'?0:b.stage??1));
-const validPage=key=>key==='room'||pages.some(p=>p[0]===key);
+const orderedTeam=team=>[...team].sort((a,b)=>(a.stage??1)-(b.stage??1));
+const validPage=key=>pages.some(p=>p[0]===key);
 let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'overview';
 let tab='core',query='',logq='',span=7,draft='',edit=false,toastTimer,refreshing=false,jobOpen=null,lastRender='';
 function notify(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
@@ -26,17 +26,17 @@ async function request(route,p){
 }
 async function refresh(force=false){
     if(refreshing && !force)return;refreshing=true;
-    try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated)db=updated;}const key=JSON.stringify(db)+quietNow();
+    try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated){db=updated;applyPolicy(db.settings.policy);}}const key=JSON.stringify(db)+quietNow();
         if(force||key!==lastRender){lastRender=key;render();}
         $('badge').textContent=demo?'交互演示':'本机已连接';
-        if(page==='room')await refreshRoom();
+        if(['room','settings'].includes(page))await refreshRoom();
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
     }catch(e){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}
     finally{refreshing=false}
 }
 function nav(){
-    $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+((page===key || (page==='room'&&key==='tests'))?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
-    $('page-name').textContent=pages.find(p=>p[0]===(page==='room'?'tests':page))[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=demo?'交互演示':'本机已连接';
+    $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+(page===key?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
+    $('page-name').textContent=pages.find(p=>p[0]===page)[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=demo?'交互演示':'本机已连接';
 }
 function pageHead(title,sub){return '<div class="pagehead"><h1>'+title+'</h1><p>'+sub+'</p></div>'}
 function head(icon,title,extra=''){return '<div class="panelhead"><h2 class="sectiontitle">'+ico(icon)+title+'</h2>'+extra+'</div>'}
@@ -71,7 +71,7 @@ function teamPanel(){
     return '<section class="panel team">'+head('team','Agent 团队',go('settings','管理成员'))+'<div class="agentgrid">'+orderedTeam(s.team).map(m=>{const j=s.jobs.find(x=>x.member_id===m.id&&x.status==='running');return '<button class="agent" data-agent="'+esc(m.id)+'"><span class="avatar"></span><b>'+esc(m.name)+'</b><small title="'+esc(memberInfo(m))+'">'+esc(memberInfo(m))+'</small><small class="'+(j?'busy':'')+'">'+(j?'执行中':label[m.engine])+'</small></button>'}).join('')+'</div></section>';
 }
 function composer(){
-    const s=db.state;return '<section class="panel composer">'+head('send','消息调度','<span class="hint">按成员名称投递</span>')+'<form id="compose-form"><div class="composebar"><label class="sr" for="message">发送给成员的消息</label><input type="text" id="message" value="'+esc(draft)+'" placeholder="'+esc(mention(s.team[0].name)+' 请规划下一轮迭代')+'" maxlength="9000" autocomplete="off" required><button class="primary" type="submit">发送任务</button></div><div class="sendmeta"><div class="mentions">'+orderedTeam(s.team).map(m=>'<button type="button" class="mention" title="'+esc(memberInfo(m))+'" data-mention="'+esc(m.id)+'">'+esc(mention(m.name))+'</button>').join('')+'</div><label class="check"><input id="edit-mode" type="checkbox" '+(edit?'checked':'')+'>允许在独立工作树编辑</label></div></form></section>';
+    const s=db.state;return '<section class="panel composer">'+head('send','消息调度','<span class="hint">按成员名称投递</span>')+'<form id="compose-form"><div class="composebar"><label class="sr" for="message">发送给成员的消息</label><input type="text" id="message" value="'+esc(draft)+'" placeholder="'+esc(mention(s.team[0].name)+' 请规划下一轮迭代')+'" maxlength="9000" autocomplete="off" required><button class="primary" type="submit">发送任务</button></div><div class="sendmeta"><div class="mentions">'+orderedTeam(s.team).map(m=>'<button type="button" class="mention" title="'+esc(memberInfo(m))+'" data-mention="'+esc(m.id)+'">'+esc(mention(m.name))+'</button>').join('')+'</div>'+manualPermission()+'</div></form></section>';
 }
 function tabs(){return '<div class="tabs">'+Object.entries(memNames).map(([key,v])=>'<button class="tab '+(tab===key?'on':'')+'" aria-pressed="'+(tab===key)+'" data-tab="'+key+'">'+v+'</button>').join('')+'</div>'}
 function memCard(){const entry=db.state.memories.findLast(m=>m.kind===tab);return '<section class="panel">'+head('memory','项目记忆',go('memory','全部'))+tabs()+'<div class="excerpt"><b>'+(entry?esc(entry.source):'暂无记录')+'</b><p>'+esc(entry?entry.text.slice(0,55):'本类记忆将在保存后显示。')+'</p></div></section>'}
@@ -99,7 +99,7 @@ function render(){
     $('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,tests:modelTests,forum:forumPage})[page]();
     if(focusId&&$(focusId)&&!$('dialog').open){const el=$(focusId);el.focus({preventScroll:true});if(sel&&el.type==='text')el.setSelectionRange(sel[0],sel[1]);}
 }
-function navigate(key){if(!validPage(key))return;if(key==='room'&&location.port==='47831'){location.assign('http://127.0.0.1:47832/#room');return;}page=key;history.replaceState(null,'','#'+key);render();if(key==='room')refreshRoom();window.scrollTo(0,0)}
+function navigate(key){if(!validPage(key))return;page=key;history.replaceState(null,'','#'+key);render();if(['room','settings'].includes(key))refreshRoom();window.scrollTo(0,0)}
 function modal(title,html){$('dlgtitle').textContent=title;$('dlgbody').innerHTML=html;if(!$('dialog').open)$('dialog').showModal();}
 function dismiss(){$('dialog').close();jobOpen=null;}
 function formError(e){const x=$('dialog').open&&$('dlg-error');if(x)x.textContent=e.message;else notify(e.message)}
@@ -112,10 +112,10 @@ function openJob(id){
     const j=db.state.jobs.find(x=>x.id===Number(id));if(!j)return;jobOpen=j.id;const m=getMember(j.member_id),u=j.usage||{};
     modal('任务 #'+j.id,'<p class="meta">投递给 '+esc(mention(j.addressed_as))+(m?.name!==j.addressed_as?' · 当前名 '+esc(m?.name):'')+' · '+esc(memberInfo(j))+' · '+esc(label[j.actor])+'</p><div id="job-live"></div><div class="detail"><h3>任务</h3><pre>'+esc(j.prompt)+'</pre><h3>最近输出事件</h3><pre id="job-log">正在读取…</pre></div>');updateJobLog(j.id);
 }
-function liveInfo(j){const u=j.usage||{};return '<div class="detail">'+settingRow('状态',label[j.status])+(j.parent?settingRow('上级任务','#'+j.parent):'')+(j.cycle?settingRow('所属周期','#'+j.cycle):'')+settingRow('开始 / 结束',clock(j.started)+' / '+clock(j.ended))+(j.pid?settingRow('宿主进程 PID',j.pid):'')+(j.exit_code!=null?settingRow('退出码',j.exit_code):'')+(j.workspace?settingRow('隔离工作树',j.workspace):'')+settingRow('输入 / 输出 Token',(u.input??'—')+' / '+(u.output??'—'))+settingRow('缓存输入 / 推理 Token',(u.cached??'—')+' / '+(u.reasoning??'—'))+settingRow('已报告费用',u.usd!=null?'$'+u.usd:'待报告')+(j.output?'<h3>结果</h3><pre>'+esc(j.output)+'</pre>':'')+(j.changes?'<h3>修改范围</h3><pre>'+esc(j.changes)+'</pre>':'')+(j.error?'<h3>失败原因</h3><pre>'+esc(j.error)+'</pre>':'')+( ['failed','cancelled','interrupted'].includes(j.status)?'<div class="modal-actions"><button class="outline" data-retry="'+j.id+'">按当前调用配置重试</button></div>':'')+'</div>'}
+function liveInfo(j){const u=j.usage||{};return '<div class="detail">'+settingRow('状态',label[j.status])+(j.actor==='Api'&&j.extra_calls?settingRow('API 请求数',1+j.extra_calls):'')+(j.delivery?settingRow('会话',historyLabel({...j.delivery,stage:j.stage,edit:j.edit})):'')+(j.parent?settingRow('上级任务','#'+j.parent):'')+(j.cycle?settingRow('所属周期','#'+j.cycle):'')+settingRow('开始 / 结束',clock(j.started)+' / '+clock(j.ended))+(j.pid?settingRow('宿主进程 PID',j.pid):'')+(j.exit_code!=null?settingRow('退出码',j.exit_code):'')+(j.workspace?settingRow('隔离工作树',j.workspace):'')+settingRow('输入 / 输出 Token',(u.input??'—')+' / '+(u.output??'—'))+settingRow('缓存输入 / 推理 Token',(u.cached??'—')+' / '+(u.reasoning??'—'))+settingRow('已报告费用',u.usd!=null?'$'+u.usd:'待报告')+(j.output?'<h3>结果</h3><pre>'+esc(j.output)+'</pre>':'')+(j.changes?'<h3>修改范围</h3><pre>'+esc(j.changes)+'</pre>':'')+(j.error?'<h3>失败原因</h3><pre>'+esc(j.error)+'</pre>':'')+( ['failed','cancelled','interrupted'].includes(j.status)?'<div class="modal-actions"><button class="outline" data-retry="'+j.id+'">按当前调用配置重试</button></div>':'')+'</div>'}
 async function updateJobLog(id){const j=db.state.jobs.find(j=>j.id===id);if(!j||!$('job-live'))return;$('job-live').innerHTML=liveInfo(j);try{
     const lines=demo?(j.output?[j.output]:[]):(await request('log/'+id)).events.slice(-22).map(v=>clock(v.time)+' '+v.stream+' · '+v.text);
-    if(jobOpen===id&&$('job-log'))$('job-log').textContent=lines.join('\n')||'暂无 CLI 输出事件';
+    if(jobOpen===id&&$('job-log'))$('job-log').textContent=lines.join('\n')||'暂无执行事件';
 }catch(e){if(jobOpen===id&&$('job-log'))$('job-log').textContent=e.message}}
 async function action(name,id){await request('control',{action:name,id});await refresh(true);notify(actLabels[name]+' · 已记录')}
 function fillMention(id){const m=getMember(id);if(!m)return;if(!['overview','control'].includes(page))navigate('control');
@@ -155,7 +155,7 @@ document.addEventListener('click',async ev=>{
 });
 document.addEventListener('input',e=>{switch(e.target.id){case'room-message':roomDraft=e.target.value;break;case'forum-term':forumDraft=e.target.value;break;case'message':draft=e.target.value;break;case'memory-query':query=e.target.value;$('records').innerHTML=records();break;case'log-query':logq=e.target.value;$('log-records').innerHTML=logRecords();break;}});
 document.addEventListener('change',async e=>{
-    if(e.target.id==='room-target'){roomTarget=e.target.value;return;}
+    if(e.target.closest('#room-compose')){changeRoomOptions(e.target);return;}
     if(e.target.id==='member-engine'){methodFields();return;}
     if(e.target.id==='call-protocol'){normalizeAddress(false);return;}
     if(e.target.id==='call-endpoint'){normalizeAddress(true);return;}
@@ -171,13 +171,18 @@ document.addEventListener('submit',async e=>{
     e.preventDefault();if(sending)return;sending=true;
     try{
         if(e.target.id==='room-compose'){
-            const input=$('room-message'),text=input.value.trim();if(!text)throw Error('请输入要讨论的消息');
+            if(!roomData?.policy||roomError)throw Error('请等待会话设置加载完成');
+            const input=$('room-message'),original=input.value,text=original.trim();if(!text)throw Error('请输入消息');
             const button=e.target.querySelector('button[type=submit]');button.disabled=true;
-            try{await roomCommand('message',{text,target:$('room-target').value});if(input.value.trim()===text)input.value='';roomDraft=input.value;notify('消息已发布');}finally{button.disabled=false}return;
+            try{
+                await roomCommand('message',{text,target:roomTarget,mode:roomMode,schedule:roomSchedule,edit:roomMode==='task'&&roomEdit&&canEdit()});
+                if(roomDraft===original){roomDraft='';if($('room-message'))$('room-message').value='';}
+                roomEdit=defaultEdit();notify('消息已发布');
+            }finally{button.disabled=false}return;
         }
         if(e.target.id==='room-schedule'){
-            await roomCommand('settings',{enabled:$('room-enabled').checked,minutes:Number($('room-minutes').value)});
-            dismiss();notify('汇报设置已保存');return;
+            await roomCommand('settings',{enabled:$('room-enabled').checked,minutes:Number($('room-minutes').value),policy:policyFromForm()});
+            dismiss();notify('会话与汇报设置已保存');return;
         }
         if(e.target.id==='forum-search'){await loadForumPosts($('forum-term').value);return;}
         if(e.target.id==='forum-registration'){
@@ -192,7 +197,7 @@ document.addEventListener('submit',async e=>{
             await request('schedule',{hours:{start:$('quiet-start').value,end:$('quiet-end').value}});
             dismiss();notify('非迭代时段已保存');
         }
-        if(e.target.id==='compose-form'){const v=await request('messages',{message:$('message').value,edit});draft='';edit=false;notify('任务 #'+v.id+' 已入队');}
+        if(e.target.id==='compose-form'){const message=$('message').value;const v=await request('messages',{message,edit:edit&&canEdit()});if(draft===message)draft='';edit=defaultEdit();notify('任务 #'+v.id+' 已入队');}
         if(e.target.id==='member-form'){
             const test=e.submitter?.value==='test';
             const saved=await saveMember(e.target);dismiss();
@@ -201,11 +206,10 @@ document.addEventListener('submit',async e=>{
         if(e.target.id==='project-config'){await saveConfig();}
         if(e.target.id==='memory-form'){await request('memory',{text:$('core-note').value});dismiss();tab='core';notify('核心记忆版本已保存');}
         await refresh(true);
-    }catch(err){formError(err)}finally{sending=false}
+    }catch(err){formError(err)}finally{sending=false;if(page==='room')paintRoom()}
 });
 $('close').innerHTML=ico('close');$('dialog').addEventListener('close',()=>{jobOpen=null});document.querySelector('[data-icon="grid"]').innerHTML=ico('grid');
 window.addEventListener('hashchange',()=>{const p=location.hash.slice(1);if(validPage(p)&&page!==p)navigate(p)});
-if(page==='room'&&location.port==='47831')location.replace('http://127.0.0.1:47832/#room');
 refresh(true);setInterval(()=>{if(demo)demoTick();refresh();},1200);
 
 document.addEventListener('input',e=>{if(e.target.id==='call-endpoint')showEndpoint();});

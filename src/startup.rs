@@ -49,7 +49,7 @@ pub fn open_project(file: &Path, data: PathBuf, requested_root: Option<&Path>) -
 
 #[cfg(windows)]
 pub fn open_browser() {
-    const URL: &str = "http://127.0.0.1:47831/";
+    const URL: &str = "http://127.0.0.1:47832/";
     let explorer = std::env::var_os("SystemRoot").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("explorer.exe");
     if let Err(e) = std::process::Command::new(explorer).arg(URL).spawn() {

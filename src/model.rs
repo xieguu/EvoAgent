@@ -141,6 +141,10 @@ pub struct Job {
     pub cancel:bool,
     pub pid:Option<u32>,
     pub exit_code:Option<i32>,
+    #[serde(default)] pub delivery:Option<crate::room::Delivery>,
+    #[serde(default)] pub api_write:bool,
+    #[serde(default)] pub separate_tree:bool,
+    #[serde(default)] pub extra_calls:u32,
     pub changes:String
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -166,6 +170,7 @@ pub struct Cycle {
 }
 #[derive(Clone,Serialize,Deserialize)]
 pub struct State {
+    #[serde(default)] pub room:crate::room::Room,
     #[serde(default)] pub iteration_quiet_hours: Option<crate::schedule::QuietHours>,
     #[serde(default)] pub moltbook_research: bool,
     #[serde(default)]pub revision:u64,
@@ -185,6 +190,7 @@ pub struct State {
 impl Default for State {
     fn default()->Self {
         Self {
+            room:Default::default(),
             iteration_quiet_hours: None,
             moltbook_research: false,
             revision:0,
@@ -233,7 +239,9 @@ impl State {
             cancel:false,
             pid:None,
             exit_code:None,
-            changes:String::new()
+            delivery:None, api_write:edit && self.room.policy.curl_write,
+            separate_tree:edit && member.engine==Actor::Api && member.id!=LEAD_ID,
+            extra_calls:0, changes:String::new()
         });
         self.event(format!("已将任务 #{id} 投递给 @{}", member.name));
         id
@@ -323,6 +331,11 @@ impl App {
                 if j.status=="queued" && j.actor==Actor::Api && j.profile.protocol.is_none(){j.profile=defaults.effective(&cfg,j.actor,&j.profile);}
             }
             state.recover();
+            let before_import=state.serial;
+            crate::room::restore(&mut state,&data,&root)?;
+            for j in state.jobs.iter_mut().filter(|j|j.id>before_import){
+                j.profile=defaults.effective(&cfg,j.actor,&j.profile);
+            }
             state.revision=state.revision.wrapping_add(1);
             table.insert("state", serde_json::to_vec(&state)?.as_slice())?;
         }

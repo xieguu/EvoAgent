@@ -22,7 +22,7 @@ async function cliFixture() {
         output({type:'item.completed', item:{type:'agent_message',text:'接口检查完成\n请回应：@阿澈 请核对测试。'}});
         output({type:'turn.completed', usage:{input_tokens:2,output_tokens:2}});
     } else {
-        output({type:'result', is_error:false, result:prompt.includes('接口检查完成') && prompt.includes('请你回应') ?
+        output({type:'result', is_error:false, result:prompt.includes('接口检查完成') ?
             '已看到小羽的检查结果，测试通过。' : '缺少前序回复',usage:{input_tokens:1,output_tokens:2}});
     }
 }
@@ -37,18 +37,19 @@ async function available(port) {
     await new Promise(resolve=>server.close(resolve));
 }
 async function test(){
-    assert.equal(process.platform,'win32','此集成测试需要 Windows');
+    const direct=process.argv[2];
+    assert(direct || process.platform==='win32','请传入已编译的服务路径');
     await available(47831);await available(47832);
     const repo=path.join(__dirname,'..'),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'evo-room-'));
     const project=path.join(tmp,'project'),data=path.join(tmp,'data'),config=path.join(tmp,'cfg.json');
     fs.mkdirSync(project);
     const mock=http.createServer(async(req,res)=>{
         let text='';for await(const part of req)text+=part;
-        const envelope=JSON.parse(JSON.parse(text).messages[1].content);
-        const result=envelope.request.includes('/ report /')?'统筹已读取任务快照。':
+        const envelope={request:JSON.parse(text).messages[1].content};
+        const result=envelope.request.includes('任务快照')?'统筹已读取任务快照。':
             envelope.request.includes('测试通过')?'统筹已收到开发和测试回复。':'缺少上下文';
         res.setHeader('Content-Type','application/json');
-        res.end(JSON.stringify({choices:[{message:{content:JSON.stringify({reply:result,assignments:[]})}}],usage:{prompt_tokens:5,completion_tokens:2}}));
+        res.end(JSON.stringify({choices:[{message:{content:result}}],usage:{prompt_tokens:5,completion_tokens:2}}));
     });
     await new Promise(resolve=>mock.listen(0,'127.0.0.1',resolve));
     const cfg=JSON.parse(fs.readFileSync(path.join(repo,'config.example.json'),'utf8'));
@@ -58,11 +59,11 @@ async function test(){
     const env={...process.env,EVO_DATA_DIR:data,EVO_CONFIG:config,CODEX_HOME:path.join(tmp,'fixture-codex')};
     const base='http://127.0.0.1:47832/api/';
     let launcher;
-    function start(){launcher=spawn(process.env.ComSpec,['/d','/c','Start.bat','-NoBrowser'],{cwd:repo,env,stdio:'inherit'});}
+    function start(){launcher=direct?spawn(path.resolve(direct),['--launch'],{cwd:repo,env,stdio:'inherit'}):spawn(process.env.ComSpec,['/d','/c','Start.bat','-NoBrowser'],{cwd:repo,env,stdio:'inherit'});}
     async function stop(){
         if(!launcher || launcher.exitCode!==null)return;
         const exit=new Promise(resolve=>launcher.once('exit',resolve));
-        spawnSync('taskkill.exe',['/pid',String(launcher.pid),'/t','/f'],{stdio:'ignore'});await exit;
+        if(direct)launcher.kill();else spawnSync('taskkill.exe',['/pid',String(launcher.pid),'/t','/f'],{stdio:'ignore'});await exit;
     }
     async function api(route,payload){
         const response=await fetch(base+route,{method:payload?'POST':'GET',
@@ -78,9 +79,13 @@ async function test(){
         assert.equal((await fetch(base+'room')).status,403);
         const disallowed=await fetch(base+'room',{headers:{'X-Evo-Request':'1','Origin':'http://example.invalid'}});
         assert.equal(disallowed.status,403);
+        await api('member',{id:'lead-1',name:'星野',stage:3});
+        await api('member',{id:'worker-2',name:'阿澈',stage:2});
+        await api('room/settings',{requestId:randomUUID(),policy:{mode:'discussion',schedule:'staged',permission:'ask',curlWrite:false,followups:true}});
         const topic={requestId:randomUUID(),text:'请一起检查接口和测试。',target:'*'};
         await Promise.all([api('room/message',topic),api('room/message',topic)]);
         const discussed=await until(async()=>{const r=await api('room');return r.pending.length===0 && r;},'讨论未完成');
+        assert.equal(discussed.items.filter(i=>i.author==='@阿澈').length,2);
         assert.equal(discussed.items.filter(i=>i.kind==='user').length,1);
         assert(discussed.items.some(i=>i.text==='已看到小羽的检查结果，测试通过。'));
         assert(discussed.items.some(i=>i.text==='统筹已收到开发和测试回复。'));

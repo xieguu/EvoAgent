@@ -44,3 +44,29 @@
 #room-pending:not(:empty),#room-error:not(:empty){padding:8px 0}.room-older{display:block;margin:auto}
 @media(max-width:900px){.room-layout{grid-template-columns:1fr}.room-report .room-member{display:inline-flex;gap:7px;margin-right:15px}}
 .room-job{padding:0;border:0;background:none;color:#95c9ff;font:inherit;text-decoration:underline;text-underline-offset:3px}
+
+/* 会话与权限 */
+.room-options,.policy-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.room-options label{display:grid;min-width:0;gap:6px;color:var(--muted);font-size:13px}
+.room-options select{width:100%;min-width:0}
+.room-sendrow [hidden]{display:none}
+.room-sendrow button{margin-left:auto}
+.policy-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}
+.policy-grid .actions{justify-content:flex-end}
+#room-schedule .check{display:flex;align-items:flex-start;line-height:1.6}
+#room-schedule .check input{flex:none;margin:5px 2px 0 0}
+#room-schedule .copy{margin:0 0 5px}
+#room-pending{max-height:22vh;overflow:auto;overflow-wrap:anywhere}
+.pending-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:5px 0}
+.pending-row b{font-size:12px;font-weight:500;color:#95bbff}
+.pending-row .busy{color:var(--aqua)}
+@media(min-width:841px){.side nav{overflow-y:auto;flex-shrink:1;min-height:0}}
+@media(max-width:620px){.policy-grid{grid-template-columns:1fr}.policy-grid .actions{justify-content:flex-start}.room-options{grid-template-columns:repeat(2,minmax(0,1fr))}.room-options label:last-child{grid-column:1/-1}}
+.side-art{overflow:hidden;mask-image:linear-gradient(transparent,#000 28px)}
+.inputs input:not([type=checkbox]){min-width:0;background:#10162b;border:1px solid #414c70;border-radius:8px;color:var(--ink);padding:9px 11px;font-size:14px}
+#room-schedule{gap:10px}
+#room-schedule .modal-actions{position:sticky;bottom:-22px;padding:12px 0;background:#181f39}
+#room-schedule input[type=checkbox]{accent-color:#6887ff}
+.side-art{container-type:size}
+.side-art::after{width:min(100%,84cqh);left:50%;transform:translateX(-50%)}
+@media(max-width:640px){nav button{flex:0 0 auto;white-space:nowrap;min-width:74px}nav button span{white-space:nowrap}}

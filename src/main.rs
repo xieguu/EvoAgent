@@ -1,4 +1,6 @@
 mod engine;
+mod room;
+mod api_tools;
 mod curl;
 mod defaults;
 mod wire;
@@ -44,9 +46,9 @@ fn ack()->Reply {Ok(Json(json!({"ok":true})))}
 
 async fn guard(req:Request, next:Next)->Response {
     let host=req.headers().get(header::HOST).and_then(|h|h.to_str().ok()).unwrap_or("");
-    let local=host=="127.0.0.1:47831";
+    let local=matches!(host,"127.0.0.1:47831"|"127.0.0.1:47832");
     let origin=req.headers().get(header::ORIGIN).and_then(|h|h.to_str().ok());
-    let same=origin.is_none_or(|s|s=="http://127.0.0.1:47831");
+    let same=origin.is_none_or(|s|s.strip_prefix("http://")==Some(host));
     let api=req.uri().path().starts_with("/api/");
     let marked=req.headers().get("x-evo-request").is_some_and(|v|v=="1");
     if !local || !same || (api && !marked) {
@@ -131,13 +133,17 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
         return StatusCode::NO_CONTENT.into_response()
     }
     let cfg=app.config();
-    let snapshot=app.snapshot();
+    let mut snapshot=app.snapshot();
+    let policy=std::mem::take(&mut snapshot.room).policy;
     let lead=snapshot.team.iter().find(|m|m.id==LEAD_ID);
+    let mut public=serde_json::to_value(&snapshot).expect("serializable state");
+    public.as_object_mut().unwrap().remove("room");
     Json(json!({
-        "state":snapshot, "defaults":app.defaults.public(&cfg),
+        "state":public, "defaults":app.defaults.public(&cfg),
         "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
         "settings":{
+            "policy":policy,
             "endpoint":lead.map(|m|&m.profile.endpoint), "model":lead.map(|m|&m.profile.model),
             "codex_path":cfg.codex_path, "claude_path":cfg.claude_path,
             "codex":process::resolve(&cfg, Actor::Codex,&Profile::default()).is_ok(),
@@ -147,12 +153,15 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
             "max_parallel_tasks":cfg.max_parallel_tasks, "cycle_cap":cfg.max_calls_per_cycle, "day_cap":cfg.max_calls_per_day, "timeout":cfg.task_timeout_secs, "cycle_edits":cfg.allow_cycle_edits, "daily_reported_usd_limit":cfg.daily_reported_usd_limit
         }})).into_response()
 }
-#[derive(Deserialize)]struct SendMsg {message:String, #[serde(default)]edit:bool}
+#[derive(Deserialize)]struct SendMsg {message:String, #[serde(default)]edit:Option<bool>}
 async fn send(Shared(app):Shared<App>, Json(req):Json<SendMsg>)->Reply {
     let id=app.change(|s| {
         let(m, text)=address(&req.message, &s.team)?;let m=m.clone();
         app.ready(&m)?;
-        Ok(s.job(&m, text, "direct", None, None, req.edit, None))
+        let edit=req.edit.unwrap_or(s.room.policy.permission==room::Permission::Worktree);
+        ensure!(!edit || s.room.policy.permission!=room::Permission::Read,"手动写入已禁止，请在系统设置修改权限");
+        let effective=edit && (m.engine!=Actor::Api || m.id==LEAD_ID || s.room.policy.curl_write);
+        Ok(s.job(&m, text, "direct", None, None, effective, None))
     })?;Ok(Json(json!({"id":id})))
 }
 #[derive(Deserialize)]struct Action {action:String, id:Option<u64>}
@@ -207,10 +216,20 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                 let current=s.team.iter().find(|m|m.id==old.member_id).context("成员不存在")?;
                 let m=Member { id:old.member_id.clone(), name:old.addressed_as.clone(), engine:current.engine,
                     profile:current.profile.clone(), position:old.position.clone(), stage:old.stage };
+                ensure!(!old.edit || if old.cycle.is_some(){app.config().allow_cycle_edits}else{s.room.policy.permission!=room::Permission::Read},"编辑权限已关闭，请核对系统设置");
+                ensure!(!old.edit || m.engine!=Actor::Api || m.id==LEAD_ID && old.delivery.is_none() || old.api_write && s.room.policy.curl_write,
+                    "此任务没有 API 文件权限，请在授权后重新投递");
                 s.get_mut(id)?.status="superseded".into();
                 let new_id=s.job(&m, old.prompt, &old.role, old.parent, old.cycle, old.edit, old.workspace);
                 // A retry must run before any dependent summary or later sibling.
-                let replacement=s.jobs.pop().unwrap();
+                let mut replacement=s.jobs.pop().unwrap();
+                replacement.delivery=old.delivery;
+                replacement.api_write=old.api_write && s.room.policy.curl_write;
+                replacement.separate_tree=old.separate_tree;
+                if old.actor!=m.engine && old.edit {
+                    replacement.workspace=None;
+                    replacement.separate_tree=true;
+                }
                 let pos=s.jobs.iter().position(|j|j.id==id).unwrap()+1;
                 s.jobs.insert(pos, replacement);
                 s.event(format!("任务 #{new_id} 重试 #{id}"));
@@ -248,6 +267,9 @@ async fn stream(Shared(app):Shared<App>, RoutePath(id):RoutePath<u64>)->Reply {
     if !exists {
         return Err(Fault(anyhow::anyhow!("任务不存在")))
     }
+    Ok(Json(json!({"events":read_events(&app,id)?})))
+}
+fn read_events(app:&App,id:u64)->Result<Vec<Value>> {
     let path=app.data.join("logs").join(format!("{id}.jsonl"));
     let mut events=Vec::new();
     if path.exists() {
@@ -262,10 +284,11 @@ async fn stream(Shared(app):Shared<App>, RoutePath(id):RoutePath<u64>)->Reply {
             }
         }
     }
-    Ok(Json(json!({"events":events})))
+    Ok(events)
 }
 fn project_api(app: App) -> Router {
     Router::new().route("/api/state", get(state))
+    .route("/api/room",get(room::get)).route("/api/room/{op}",post(room::command))
     .route("/api/messages", post(send)).route("/api/member", post(members::save)).route("/api/control", post(control))
     .route("/api/model-test",post(members::probe)).route("/api/settings",post(settings::save))
     .route("/api/schedule", post(save_hours))
@@ -284,6 +307,8 @@ async fn serve(launch: bool) -> Result<()> {
         .unwrap_or_else(|| "evo-data".into());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:47831").await
         .context("端口 47831 已被占用。如果 EvoAgent 已经启动，请打开 http://127.0.0.1:47831/")?;
+    let room_listener=if launch{Some(tokio::net::TcpListener::bind("127.0.0.1:47832").await
+        .context("端口 47832 已被占用，请先关闭其他 EvoAgent 启动窗口")?)}else{None};
     let host = Arc::new(WebHost { config, data, api: OnceLock::new(), initializing: Mutex::new(()) });
     if host.config.try_exists()? || root.is_some() || !launch {
         host.initialize(root.as_deref())?;
@@ -296,7 +321,10 @@ async fn serve(launch: bool) -> Result<()> {
     if launch && env::var_os("EVO_START_BROWSER").is_some() {
         startup::open_browser();
     }
-    axum::serve(listener, router).await?;
+    if let Some(secondary)=room_listener{
+        println!("EvoAgent  http://127.0.0.1:47832/");
+        tokio::try_join!(async{axum::serve(listener,router.clone()).await},async{axum::serve(secondary,router.clone()).await})?;
+    }else{axum::serve(listener,router).await?;}
     Ok(())
 }
 fn main() {

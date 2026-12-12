@@ -76,6 +76,7 @@ fn sync_member(root:&Path,m:&Member,prev:Option<&Member>)->Result<PathBuf> {
 fn write_job(dir:&Path,j:&Job)->Result<()> {
     write_json(dir,&format!("task-{}.json",j.id),json!({
         "id":j.id,"parent":j.parent,"name":j.addressed_as,"position":j.position,"stage":j.stage,
+        "workspace":j.workspace,"changes":j.changes,"edit":j.edit,"delivery":j.delivery,"extra_calls":j.extra_calls,
         "method":j.actor,"model":j.profile.model,"kind":j.role,"task":j.prompt,"status":j.status,
         "created":j.created,"started":j.started,"ended":j.ended,"reply":j.output,"error":j.error,"usage":j.usage
     }))
@@ -111,7 +112,8 @@ pub async fn save(Shared(app):Shared<App>,Json(req):Json<Input>)->Reply {
         let actor=req.engine.or_else(||old.as_ref().map(|m|m.engine)).context("请选择调用方式")?;
         ensure!(actor!=Actor::Lead,"请选择有效的调用方式");
         let title=req.position.as_deref().or_else(||old.as_ref().map(|m|m.position.as_str())).unwrap_or("项目成员").trim();
-        ensure!(!title.is_empty() && title.chars().count()<=80 && !title.chars().any(char::is_control),"职位须为 1–80 个字符");
+        let title=if title.is_empty(){"项目成员"}else{title};
+        ensure!(title.chars().count()<=80 && !title.chars().any(char::is_control),"职位须为 1–80 个字符");
         let stage=req.stage.or_else(||old.as_ref().map(|m|m.stage)).unwrap_or(1);
         ensure!((1..=999).contains(&stage),"执行顺序须为 1–999 的整数");
         let previous=old.as_ref().map(|m|&m.profile);

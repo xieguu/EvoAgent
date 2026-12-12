@@ -8,13 +8,14 @@ function settingsPage(){
         '</strong><div class="meta">'+esc(memberInfo(m))+' · '+esc(label[m.engine])+' · '+esc(effectiveMethod(m.engine,m.profile).model||'CLI 默认模型')+
         '</div></div><div class="actions"><button class="outline" data-rename="'+esc(m.id)+'">编辑成员</button>'+
         '<button class="outline" data-probe="'+esc(m.id)+'">测试响应</button></div></div>').join('');
-    return pageHead('系统设置','统筹与执行成员都可以单独设置模型和调用方式。')+
-        '<div class="pagegrid"><section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
-        '<p class="copy">成员配置和任务结果保存在项目目录中的 @成员名 文件夹。</p></section>'+
+    return pageHead('系统设置','配置团队、会话权限和本机自动化。')+
+        '<div class="pagegrid">'+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
+        '<p class="copy">执行顺序按数字从小到大排列，按序并行时同号成员一起运行。成员配置和任务结果保存在项目目录中的 @成员名 文件夹。</p></section>'+
         '<section class="panel">'+head('settings','本机配置','<button class="outline" data-config>编辑配置</button>')+
         settingRow('程序版本',db.version)+settingRow('项目目录',db.root)+settingRow('并发上限',c.daily_reported_usd_limit?'1（费用逐项结算）':c.max_parallel_tasks)+
         settingRow('单项超时',c.timeout+' 秒')+'</section><section class="panel">'+head('cycle','自动运行配置','<button class="outline" data-config>编辑配置</button>')+
-        scheduleRow()+settingRow('迭代目标',c.iteration_goal||'待设置')+settingRow('探索关键词',c.research_query||'待设置')+
+        '<div class="setting"><strong>'+(db.state.auto?'自动循环已开启':'自动循环已关闭')+'</strong>'+btn(db.state.auto?'auto_off':'auto_on')+'</div>'+
+        settingRow('周期内编辑',c.cycle_edits?'允许编辑独立工作树':'只读')+scheduleRow()+settingRow('迭代目标',c.iteration_goal||'待设置')+settingRow('探索关键词',c.research_query||'待设置')+
         settingRow('每周期 / 每日派单上限',(c.cycle_cap??'未设置')+' / '+(c.day_cap??'未设置'))+'</section></div>';
 }
 const protocols={chat:['Chat Completions','/chat/completions'],responses:['Responses','/responses'],anthropic:['Anthropic Messages','/messages']};
@@ -52,9 +53,9 @@ function editMember(id){
     const m=getMember(id),initial=m?.engine||'Codex',p=effectiveMethod(initial,m?.profile||{});
     methodDrafts={};methodDrafts[initial]=p;activeMethod=null;
     const method='<label>调用方式<select id="member-engine">'+methods.map(k=>'<option value="'+k+'" '+(k===m?.engine?'selected':'')+'>'+esc(label[k])+'</option>').join('')+'</select></label>';
-    const stage=m?.id==='lead-1'?'<p class="meta">统筹负责规划、派单和汇总。</p>':inputField('member-stage','执行顺序',m?.stage??1,'type="number" min="1" max="999" required');
+    const stage=inputField('member-stage','执行顺序（1–999，同号并行）',m?.stage??1,'type="number" min="1" max="999" required');
     modal(m?'编辑成员':'添加成员','<form class="inputs" id="member-form" data-id="'+esc(id||'')+'">'+
-        inputField('member-name','成员名称',m?.name,'required maxlength="64"')+inputField('member-position','职位 / 职责',m?.position||'项目成员','required maxlength="80"')+stage+method+
+        inputField('member-name','成员名称',m?.name,'required maxlength="64"')+inputField('member-position','职位 / 职责（选填）',m?.position||'','maxlength="80" placeholder="不影响执行顺序和讨论"')+stage+method+
         '<div data-for="Codex Claude Agy">'+inputField('call-entry','调用入口',p.entry,'placeholder="自动识别，或填写程序的完整路径"')+'</div>'+
         inputField('call-model','模型名称',p.model,'placeholder="CLI 留空使用本机默认模型"')+
         '<div class="model-fields" data-for="Codex">'+inputField('call-provider','模型提供方',p.provider,'placeholder="例如 agentrouter"')+
@@ -108,8 +109,8 @@ async function saveMember(form){
     const keep=(key,value)=>!saved?.[key]&&value===inherited[key]?'':value;
     const address=isApi?apiAddress(val('call-endpoint')).base:'';
     const protocol=isApi?val('call-protocol'):null;
-    return request('member',{id:form.dataset.id||null,name:val('member-name'),position:val('member-position'),
-        stage:$('member-stage')?Number(val('member-stage')):null,engine:method,
+    return request('member',{id:form.dataset.id||null,name:val('member-name'),position:val('member-position')||'项目成员',
+        stage:Number(val('member-stage')),engine:method,
         profile:{entry:isApi?'':keep('entry',val('call-entry')),model:keep('model',val('call-model')),
             provider:isCodex?keep('provider',val('call-provider')):'',effort:isCodex?keep('effort',val('call-effort')):'',
             endpoint:isApi?keep('endpoint',address):'',protocol:isApi?((!saved?.protocol&&!saved?.endpoint&&address===inherited.endpoint&&protocol===inherited.protocol)?null:protocol):null},
@@ -129,7 +130,7 @@ function modelTests(){
             '<button class="flat" data-job="'+j.id+'">查看测试记录</button>':'<p class="copy">尚未测试</p>')+
             '<button class="flat" data-rename="'+esc(m.id)+'">编辑成员</button></section>';
     }).join('');
-    return pageHead('模型测试','发送一次简短的真实请求，检查当前配置能否收到模型回复。测试计入用量。')+roomTabs(false)+
+    return pageHead('模型测试','发送一次简短的真实请求，检查当前配置能否收到模型回复。测试计入用量。')+
         (db.state.mode!=='ready'?'<div class="panel"><p>调度器已暂停或停止，测试将等待恢复。</p>'+btn('resume','outline','启动 / 恢复')+'</div>':'')+
         '<div class="pagegrid">'+cards+'</div>';
 }
@@ -164,25 +165,22 @@ let roomData=null,roomViewKey='',roomTeamKey='',roomRequest=null,roomLimit=60,ro
 let roomError='';
 const roomKinds={user:'话题',reply:'成员发言',snapshot:'任务快照',report:'统筹汇报',error:'未完成'};
 
-function roomTabs(active){
-    return '<div class="room-tabs" aria-label="模型测试视图">'+
-        '<button data-page="tests" '+(!active?'aria-current="page"':'')+'>'+ico('run')+'测试响应</button>'+
-        '<button data-page="room" '+(active?'aria-current="page"':'')+'>'+ico('team')+'共有会话</button></div>';
-}
 function roomPage(){
     roomTeamKey='';
-    return pageHead('共有会话','在同一处讨论项目，跟进成员任务和命令行进度。')+roomTabs(true)+
+    return pageHead('会话记录','与全体成员或单个成员自由讨论，也可以直接安排任务。')+
       '<div id="room-pane" class="room-layout"><section class="panel room-thread">'+
       head('team','会话记录','<span id="room-count" class="meta"></span>')+
       '<div class="error" id="room-error" role="status"></div><div id="room-feed" role="log" aria-live="off"></div>'+
       '<div id="room-pending" role="status" class="meta"></div>'+
-      '<form id="room-compose"><label for="room-message">发起讨论</label>'+
-      '<textarea id="room-message" rows="3" maxlength="2000" required placeholder="例如：小羽的接口检查完成了吗？请阿澈补充测试进度。">'+esc(roomDraft)+'</textarea>'+
-      '<div class="room-sendrow"><label>发给 <select id="room-target"></select></label>'+
-      '<button type="submit" class="primary">'+ico('send')+'发送</button></div></form></section>'+
+      '<form id="room-compose"><div class="room-options">'+
+      optionField('room-mode','会话模式',modeNames,roomMode)+optionField('room-plan','运行方式',scheduleNames,roomSchedule)+
+      '<label>发给<select id="room-target" required></select></label></div><div class="meta" id="room-hint"></div>'+
+      '<textarea id="room-message" rows="3" aria-label="消息内容" maxlength="8000" required placeholder="输入消息…">'+esc(roomDraft)+'</textarea>'+
+      '<div class="room-sendrow"><label class="check" id="room-access"><input type="checkbox" id="room-edit">允许编辑独立工作树</label>'+
+      '<button type="submit" class="primary">'+ico('send')+'<span id="room-send-label">发送</span></button></div></form></section>'+
       '<aside class="panel room-report">'+head('clock','进度汇报')+
       '<div id="room-timing" class="room-timing"></div><div class="actions">'+
-      '<button class="outline" data-room-settings>汇报设置</button><button class="outline" data-room-report>立即汇报</button></div>'+
+      '<button class="outline" data-room-settings>会话设置</button><button class="outline" data-room-report>立即汇报</button></div>'+
       '<p class="copy">开启后由本机服务定时记录。时段内有任务活动时，统筹会结合任务状态和最近的 CLI 输出发言。</p>'+
       '<h3 class="room-members-title">会话成员</h3><div id="room-members"></div></aside></div>';
 }
@@ -192,23 +190,29 @@ function paintRoom(){
     if(teamKey!==roomTeamKey){
         roomTeamKey=teamKey;
         const target=$('room-target');
-        target.innerHTML='<option value="*">全体成员 · 依次讨论</option>'+team.map(m=>'<option value="'+esc(m.id)+'">'+esc(mention(m.name))+'</option>').join('');
-        target.value=team.some(m=>m.id===roomTarget)?roomTarget:'*';roomTarget=target.value;
-        $('room-members').innerHTML=team.map(m=>'<div class="room-member"><b>'+esc(mention(m.name))+'</b><small>'+esc(m.id==='lead-1'?'统筹 · '+label[m.engine]:label[m.engine])+'</small></div>').join('');
+        target.innerHTML='<option value="*">全体成员</option>'+team.map(m=>'<option value="'+esc(m.id)+'">'+esc(mention(m.name))+'</option>').join('');
+        if(roomTarget!=='*'&&!team.some(m=>m.id===roomTarget)){
+            target.innerHTML+='<option value="" disabled>请重新选择成员</option>';
+            roomTarget='';
+        }
+        target.value=roomTarget;
+        $('room-members').innerHTML=team.map(m=>'<div class="room-member"><b>'+esc(mention(m.name))+'</b><small>'+esc(stageOf(m)+' · '+label[m.engine])+'</small></div>').join('');
     }
+    syncRoomOptions();
     $('room-error').textContent=roomError||roomData?.error||'';
-    const failed=!roomData||!!roomError;
-    $('room-compose').querySelector('button').disabled=failed||sending;
+    const failed=!roomData?.policy||!!roomError;
+    $('room-compose').querySelector('button[type=submit]').disabled=failed||sending||!roomTarget;
     for(const el of document.querySelectorAll('[data-room-settings],[data-room-report]'))el.disabled=failed;
     if(!roomData){
         $('room-feed').innerHTML='<p class="empty">'+(roomError?'会话服务暂不可用':'正在读取会话…')+'</p>';return;
     }
-    const key=JSON.stringify([roomData,roomLimit,teamKey,db.state.mode,roomData.pending.map(t=>db.state.jobs.find(j=>j.id===t.job)?.status)]);
+    const jobs=new Map(db.state.jobs.map(j=>[j.id,j]));
+    const key=JSON.stringify([roomData,roomLimit,teamKey,db.state.mode,roomData.pending.map(t=>jobs.get(t.job)?.status)]);
     if(roomViewKey===key)return;roomViewKey=key;
     const items=roomData.items,feed=$('room-feed'),oldHeight=feed.scrollHeight,oldTop=feed.scrollTop;
     const atEnd=!feed.dataset.loaded || oldHeight-oldTop-feed.clientHeight<45;
     const expanded=Number(feed.dataset.limit||0)>0&&roomLimit>Number(feed.dataset.limit);
-    const kind=item=>roomKinds[item.kind]||'会话';
+    const kind=item=>[item.kind==='error'?'未完成':'',historyLabel(item)].filter(Boolean).join(' · ')||roomKinds[item.kind]||'会话';
     const total=roomData.total??items.length;
     const visible=items.slice(-roomLimit);
     $('room-count').textContent=total+' 条记录';
@@ -220,19 +224,17 @@ function paintRoom(){
         '<div class="room-empty">'+ico('team')+'<strong>还没有会话记录</strong><p>发起一个话题，或点「立即汇报」查看当前进度。</p></div>');
     feed.scrollTop=expanded?oldTop+feed.scrollHeight-oldHeight:atEnd?feed.scrollHeight:oldTop;
     feed.dataset.loaded='yes';feed.dataset.limit=String(roomLimit);
-    const next=roomData.pending[0],job=next&&db.state.jobs.find(j=>j.id===next.job);
-    $('room-pending').textContent=next?(db.state.mode!=='ready'?'调度已暂停 · ':'')+
-        (getMember(next.member)?mention(getMember(next.member).name):'成员')+' · '+(label[job?.status]||'等待发言')+
-        (roomData.pending.length>1?' · 后续 '+(roomData.pending.length-1)+' 项':''):'';
+    paintPending(roomData.pending,jobs);
     $('room-timing').innerHTML='<strong>'+(roomData.enabled?'每 '+Number(roomData.minutes)+' 分钟':'手动汇报')+'</strong><small>'+
         (roomData.enabled?'下次汇报 '+esc(dateTime(roomData.next)):'定时汇报已关闭')+'</small>';
 }
 async function refreshRoom(){
-    if(page!=='room')return;
+    if(!db)return;
     if(roomRequest)return roomRequest;
     roomRequest=(async()=>{
         try{const updated=await request('room?limit='+roomLimit+'&revision='+encodeURIComponent(roomData?.token||''));if(updated)roomData=updated;roomError='';}
         catch(e){roomError='读取会话失败。'+e.message;}
+        updatePolicy();
         paintRoom();
     })().finally(()=>{roomRequest=null;});
     return roomRequest;
@@ -248,10 +250,126 @@ async function roomCommand(action,body){
     await refreshRoom();
 }
 function roomSettings(){
-    if(!roomData)return;
-    modal('汇报设置','<form class="inputs" id="room-schedule">'+
+    if(!roomData?.policy||roomError)return;
+    const p=roomData.policy;
+    modal('会话、权限与自动化','<form class="inputs" id="room-schedule">'+
+        optionField('policy-mode','默认会话模式',modeNames,p.mode)+
+        optionField('policy-plan','默认运行方式',scheduleNames,p.schedule)+
+        '<p class="copy">按序并行会等待同号成员全部完成，再运行下一个数字。所有模式均受本机并发上限约束。</p>'+
+        optionField('policy-permission','手动任务权限',permissionNames,p.permission)+
+        '<p class="copy">适用于会话任务、项目总览和运行控制。自动迭代的编辑权限请在「自动运行配置」中单独设置。</p>'+
+        policyCheck('policy-curl','允许 API（curl）通过本地代理编辑独立工作树',p.curlWrite)+
+        '<p class="copy">已授权任务可将选取的文本发给配置的 API，每项最多请求 8 次。需有 Git 提交，改动保存在独立工作树。关闭后仅返回文本。</p>'+
+        policyCheck('policy-follow','允许讨论中的成员通过 @ 继续交流',p.followups)+
         '<label class="check"><input type="checkbox" id="room-enabled" '+(roomData.enabled?'checked':'')+'>开启定时汇报</label>'+
         inputField('room-minutes','汇报间隔（分钟）',roomData.minutes,'type="number" min="1" max="1440" step="1" required')+
         '<p class="copy">本机服务运行期间，关闭网页也会继续汇报。成员发言计入现有模型用量。</p>'+
         '<div class="error" id="dlg-error" role="alert"></div><div class="modal-actions"><button class="primary" type="submit">保存设置</button></div></form>');
+}
+
+const modeNames={discussion:'讨论',task:'任务'};
+const scheduleNames={staged:'按序并行',parallel:'全员并行',serial:'逐个运行'};
+const permissionNames={read:'只读',ask:'每次勾选授权',worktree:'默认允许编辑独立工作树'};
+let policy=null,roomMode='discussion',roomSchedule='staged',roomEdit=false;
+const canEdit=()=>['ask','worktree'].includes(policy?.permission);
+const defaultEdit=()=>policy?.permission==='worktree';
+
+function applyPolicy(next){
+    if(!next)return;
+    const old=policy;
+    policy=next;
+    if(next.mode!==old?.mode)roomMode=next.mode;
+    if(next.schedule!==old?.schedule)roomSchedule=next.schedule;
+    if(next.permission!==old?.permission){
+        edit=defaultEdit();
+        roomEdit=defaultEdit();
+    }
+}
+function updatePolicy(){
+    applyPolicy(roomData?.policy);
+    const panel=$('policy-panel');
+    if(panel){
+        const key=JSON.stringify([policy,roomData?.minutes,roomData?.enabled,roomError]);
+        if(panel.dataset.key!==key){
+            panel.innerHTML=policySummary();
+            panel.dataset.key=key;
+        }
+    }
+}
+function policyPanel(){
+    return '<section class="panel wide" id="policy-panel">'+policySummary()+'</section>';
+}
+function policySummary(){
+    const ready=roomData?.policy&&!roomError;
+    return head('settings','会话与权限','<button class="outline" data-room-settings '+(ready?'':'disabled')+'>编辑设置</button>')+
+        (ready?'<div class="policy-grid">'+
+        settingRow('默认会话',modeNames[policy.mode]+' · '+scheduleNames[policy.schedule])+
+        settingRow('手动任务',permissionNames[policy.permission])+
+        settingRow('API（curl）',policy.curlWrite?'授权后可编辑':'仅文本')+
+        settingRow('讨论追问',policy.followups?'允许':'关闭')+
+        settingRow('进度汇报',roomData.enabled?'每 '+roomData.minutes+' 分钟':'手动汇报')+
+        '<div class="actions"><button class="outline" data-room-report>立即汇报</button>'+go('room','查看会话')+'</div></div>':
+        '<p class="meta">'+esc(roomError||'正在读取会话设置…')+'</p>');
+}
+function optionField(id,title,names,value){
+    return '<label>'+title+'<select id="'+id+'">'+Object.entries(names).map(([key,name])=>'<option value="'+key+'" '+(value===key?'selected':'')+'>'+name+'</option>').join('')+'</select></label>';
+}
+function policyCheck(id,title,value){
+    return '<label class="check"><input type="checkbox" id="'+id+'" '+(value?'checked':'')+'>'+title+'</label>';
+}
+function policyFromForm(){
+    return {mode:$('policy-mode').value,schedule:$('policy-plan').value,permission:$('policy-permission').value,
+        curlWrite:$('policy-curl').checked,followups:$('policy-follow').checked};
+}
+function manualPermission(){
+    return (canEdit()?policyCheck('edit-mode','允许编辑独立工作树',edit):'<span class="meta">手动任务只读</span>')+
+        '<span class="meta">API（curl）'+(canEdit()&&policy.curlWrite?'授权后可编辑':'仅返回文本')+'</span>';
+}
+function changeRoomOptions(el){
+    switch(el.id){
+        case 'room-target':roomTarget=el.value;paintRoom();return;
+        case 'room-mode':roomMode=el.value;roomEdit=defaultEdit();break;
+        case 'room-plan':roomSchedule=el.value;break;
+        case 'room-edit':roomEdit=el.checked;break;
+        default:return;
+    }
+    syncRoomOptions();
+}
+function syncRoomOptions(){
+    const task=roomMode==='task',single=roomTarget!=='*';
+    $('room-mode').value=roomMode;
+    $('room-plan').value=roomSchedule;
+    $('room-plan').disabled=single;
+    $('room-access').hidden=!task||!canEdit();
+    $('room-edit').checked=task&&roomEdit&&canEdit();
+    $('room-send-label').textContent=task?'发送任务':'发送消息';
+    const plan=single?'仅发送给所选成员。':{
+        staged:'从小到大执行，同号并行，上一组完成后再继续。',
+        parallel:'全员并行运行，实际并发数受本机上限约束。',
+        serial:'按数字从小到大，每次运行一人。'
+    }[roomSchedule];
+    const editing=roomEdit&&canEdit()&&(policy.curlWrite||db.state.team.some(m=>(!single||m.id===roomTarget)&&m.engine!=='Api'));
+    const access=task?((editing?'允许编辑独立工作树。':'本次只读。')+
+        (policy?.curlWrite&&roomEdit&&canEdit()?'API 由本地代理执行。':'API 仅返回文本。')):
+        '自由讨论，不受职位限制，不执行任务。'+(!single&&policy?.followups?'可通过 @ 追问。':'');
+    const cap=db.settings.daily_reported_usd_limit?1:db.settings.max_parallel_tasks;
+    const bound=single||roomSchedule==='serial'?'':' 本机最多同时运行 '+cap+' 项。';
+    $('room-hint').textContent=access+plan+bound;
+}
+function historyLabel(t){
+    if(t.kind==='report')return '进度汇报';
+    return [modeNames[t.mode],t.single?'单人':scheduleNames[t.schedule],t.round?'批次 '+String(t.round).slice(0,8):'',
+        t.stage>0?'顺序 '+t.stage:'',t.mode==='task'&&typeof t.edit==='boolean'?(t.edit?'已授权编辑':'只读'):''].filter(Boolean).join(' · ');
+}
+function paintPending(turns,jobs){
+    const groups=new Map();
+    for(const turn of turns){
+        const status=turn.status||jobs.get(turn.job)?.status;
+        const key=historyLabel(turn)||'进度汇报';
+        if(!groups.has(key))groups.set(key,[]);
+        const name=getMember(turn.member)?.name||turn.member;
+        groups.get(key).push('<span class="'+(status==='running'?'busy':'')+'">'+esc(name)+' · '+esc(label[status]||'等待中')+'</span>');
+    }
+    $('room-pending').innerHTML=(db.state.mode!=='ready'?'<div class="actions">调度已暂停，消息将排队。'+btn('resume','outline','恢复派单')+'</div>':'')+
+        Array.from(groups,([key,people])=>'<div class="pending-row"><b>'+esc(key)+'</b>'+people.join('')+'</div>').join('');
 }
