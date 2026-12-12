@@ -78,7 +78,7 @@ async function main(){
   const jobs=async()=> (await api('state')).state.jobs;
   try{
     await start();
-    assert.equal((await api('state')).version,'0.9.0');
+    assert.equal((await api('state')).version,'0.10.0');
     assert.equal((await api('room')).items[0].text,'保留记录');
     assert.equal((await api('room')).minutes,7);
     await member('lead-1','L',10,'ROLE-LEAD');await member('worker-1','A',2,'ROLE-WRITER');await member('worker-2','B',2,'ROLE-REVIEW');

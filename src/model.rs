@@ -174,6 +174,7 @@ pub struct Cycle {
 #[derive(Clone,Serialize,Deserialize)]
 pub struct State {
     #[serde(default)] pub room:crate::room::Room,
+    #[serde(default)] pub workflows:Vec<crate::workflow::Canvas>,
     #[serde(default)] pub iteration_quiet_hours: Option<crate::schedule::QuietHours>,
     #[serde(default)] pub moltbook_research: bool,
     #[serde(default)]pub revision:u64,
@@ -194,6 +195,7 @@ impl Default for State {
     fn default()->Self {
         Self {
             room:Default::default(),
+            workflows:vec![],
             iteration_quiet_hours: None,
             moltbook_research: false,
             revision:0,

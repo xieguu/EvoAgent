@@ -56,7 +56,7 @@ async function run(){
         let ready;
         for(let i=0;i<80;i++){if(spawnError)throw spawnError;if(child.exitCode!==null)throw Error('service exited');try{ready=await api('state');break;}catch{await delay(100);}}
         assert.equal(ready?.project,id,'port already in use or service did not start');
-        assert.equal(ready.version,'0.9.0');assert.equal(ready.defaults.codex.effort,'high');assert.equal(ready.defaults.api.protocol,'responses');
+        assert.equal(ready.version,'0.10.0');assert.equal(ready.defaults.codex.effort,'high');assert.equal(ready.defaults.api.protocol,'responses');
         assert.ok(!JSON.stringify(ready).includes('fixture-a'));
         await finish((await api('model-test',{id:'lead-1'})).id);
         for(const [protocol,suffix] of [['chat','chat/completions'],['responses','responses'],['anthropic','messages']]){

@@ -121,6 +121,7 @@ function render(){
         paintRoom();return;
     }
     $('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,tests:modelTests,forum:forumPage})[page]();
+    if(page==='settings')updateSystem();
     if(focusId&&$(focusId)&&!$('dialog').open){const el=$(focusId);el.focus({preventScroll:true});if(sel&&el.type==='text')el.setSelectionRange(sel[0],sel[1]);}
 }
 function navigate(key){if(!validPage(key))return;page=key;history.replaceState(null,'','#'+key);render();if(['room','settings'].includes(key))refreshRoom();window.scrollTo(0,0)}
@@ -166,7 +167,7 @@ document.addEventListener('click',async ev=>{
         }
         if(b.dataset.roomNext){
             const j=db.state.jobs.find(x=>x.id===Number(b.dataset.roomNext));if(!j)return;
-            roomTarget=j.member_id;roomMode='discussion';roomDelay=0;roomPasses=1;roomSource='auto';$('room-target').value=roomTarget;$('room-delay').value=0;
+            roomTarget=j.member_id;loadAnswers();answerPrefs.delete(roomTarget);roomMode='discussion';roomDelay=0;roomPasses=1;roomSource='auto';$('room-target').value=roomTarget;$('room-delay').value=0;
             syncRoomOptions();$('room-message').focus();notify('已选中 '+mention(j.addressed_as)+'，输入追问即可继续');return
         }
         if(b.dataset.roomCancel){
@@ -223,7 +224,7 @@ document.addEventListener('submit',async e=>{
             const button=e.target.querySelector('button[type=submit]');button.disabled=true;
             try{
                 await roomCommand('message',{text,target:roomTarget,mode:roomMode,schedule:roomSchedule,edit:$('room-edit').checked,readFiles:$('room-read').checked,
-                    source:policy.network===false?'off':roomSource,delayMinutes:Number($('room-delay').value),passes:roomMode==='discussion'?roomPasses:1});
+                    source:policy.network===false?'off':roomSource,delayMinutes:Number($('room-delay').value),...answerBody()});
                 if(hiddenView)await roomFilter(false);
                 roomRead=false;roomDelay=0;roomPasses=1;if(roomSource!=='off')roomSource='auto';if($('room-delay'))$('room-delay').value=0;
                 if(roomDraft===original){roomDraft='';if($('room-message'))$('room-message').value='';}
@@ -250,7 +251,7 @@ document.addEventListener('submit',async e=>{
         if(e.target.id==='compose-form'){const message=$('message').value;const v=await request('messages',{message,edit:edit&&canEdit()});if(draft===message)draft='';edit=defaultEdit();notify('任务 #'+v.id+' 已入队');}
         if(e.target.id==='member-form'){
             const test=e.submitter?.value==='test';
-            const saved=await saveMember(e.target);dismiss();
+            const saved=await saveMember(e.target);dismiss();if(e.target.dataset.toCanvas){await refresh(true);renderFlow.memberAdded(saved.id,e.target.dataset.toCanvas);}
             if(test){await startProbe(saved.id);if(saved.folder_warning)notify(saved.folder_warning);return}notify(saved.folder_warning||'成员已保存');
         }
         if(e.target.id==='project-config'){await saveConfig();}

@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::{BTreeMap,BTreeSet}, fs, path::Path};
 
 fn yes() -> bool {
     true
@@ -165,6 +165,10 @@ pub struct Delivery {
     pub pass: u8,
     #[serde(default = "one")]
     pub passes: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,6 +185,8 @@ pub struct Item {
     schedule: Option<Schedule>,
     stage: Option<u16>,
     round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    canvas: Option<String>,
     edit: bool,
     due: u64,
     pass: u8,
@@ -245,6 +251,12 @@ pub fn blocked(job: &Job, other: &Job) -> bool {
     };
     if a.round != b.round || job.id == other.id {
         return false;
+    }
+    // In a canvas each member finishes its own turns before handing off.
+    // Unconnected branches neither wait for nor see one another.
+    if let Some(upstream) = &a.upstream {
+        return if job.member_id == other.member_id { b.pass < a.pass }
+               else { upstream.contains(&other.member_id) };
     }
     if a.pass != b.pass {
         return b.pass < a.pass;
@@ -402,6 +414,7 @@ pub fn complete(s: &mut State, id: u64) {
     let item = s.room.add(kind, &mention(&j.addressed_as), answer);
     item.job = id;
     item.due = d.due;
+    item.canvas = d.canvas.clone();
     item.pass = d.pass;
     item.passes = d.passes;
     item.lookup = j.lookup;
@@ -500,7 +513,7 @@ pub async fn get(Shared(app): Shared<App>, Query(q): Query<View>) -> Response {
         .collect();
     let pending:Vec<_>=s.jobs.iter().filter(|j|active(j)||r.outbox.contains(&j.id)).filter_map(|j|j.delivery.as_ref().map(|d|
         json!({"job":j.id,"kind":if j.role=="report"{"report"}else{"reply"},"member":j.member_id,
-            "stage":j.stage,"single":d.single,"mode":d.mode,"schedule":d.schedule,"round":d.round,"edit":j.edit,"status":if r.outbox.contains(&j.id){"waiting"}else{j.status.as_str()},
+            "stage":j.stage,"canvas":d.canvas,"single":d.single,"mode":d.mode,"schedule":d.schedule,"round":d.round,"edit":j.edit,"status":if r.outbox.contains(&j.id){"waiting"}else{j.status.as_str()},
             "due":d.due,"lookup":j.lookup,"pass":d.pass,"passes":d.passes}))).collect();
     Json(json!({"token":token,"items":items[items.len().saturating_sub(count)..],"total":items.len(),"hiddenCount":r.hidden.len(),"hidden":hidden,"lastId":r.serial,
         "enabled":r.enabled,"minutes":r.minutes,"next":r.next,"policy":r.policy,"pending":pending,"error":null})).into_response()
@@ -529,6 +542,10 @@ pub struct Command {
     source: Option<Source>,
     delay_minutes: u64,
     passes: Option<u8>,
+    answer_counts: Option<BTreeMap<String,u8>>,
+    canvas: Option<crate::workflow::Canvas>,
+    canvas_id: Option<String>,
+    canvas_revision: Option<u64>,
     id: Option<u64>,
     through: Option<u64>,
     round: Option<String>,
@@ -541,7 +558,7 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
     );
     let p = &s.room.policy;
     let mode = c.mode.unwrap_or(p.mode);
-    let schedule = c.schedule.unwrap_or(p.schedule);
+    let schedule = if c.canvas_id.is_some() {Schedule::Staged} else {c.schedule.unwrap_or(p.schedule)};
     let edit = c
         .edit
         .unwrap_or(mode == Mode::Task && p.permission == Permission::Worktree);
@@ -586,8 +603,34 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
         .cloned()
         .collect();
     ensure!(!team.is_empty(), "请选择当前项目成员");
+    let graph = if let Some(id)=&c.canvas_id {
+        ensure!(c.target=="*" && c.members.is_none() && c.answer_counts.is_none() && passes==1,
+            "画布请使用节点中的成员与回答次数");
+        let flow=s.workflows.iter().find(|w|w.id==*id && Some(w.revision)==c.canvas_revision)
+            .context("工作流已变更，请重新载入后再运行")?;
+        Some(flow.plan(&team)?)
+    }else{None};
+    let explicit = c.answer_counts.is_some() || graph.is_some();
+    let mut counts = c.answer_counts.unwrap_or_default();
+    ensure!(counts.is_empty() || mode==Mode::Discussion, "任务不支持单独设置回答次数");
+    ensure!(counts.iter().all(|(id,n)|*n<=4 && team.iter().any(|m|m.id==*id)),
+        "回答次数必须为 0–4，且只能指定收件人");
+    if let Some(steps)=&graph {
+        team.retain(|m|steps.contains_key(&m.id));
+        for m in &mut team {
+            let step=&steps[&m.id];
+            m.stage=step.stage;
+            counts.insert(m.id.clone(),if mode==Mode::Task {1} else {step.count});
+        }
+    }
+    team.retain(|m|counts.get(&m.id)!=Some(&0));
+    ensure!(!team.is_empty(),"请至少让一位成员回答");
+    let limit=|m:&Member|counts.get(&m.id).copied().unwrap_or(passes);
+    let passes=team.iter().map(limit).max().unwrap_or(1);
     team.sort_by_key(|m| m.stage);
-    let invite = mode == Mode::Discussion && p.followups && team.len() > 1;
+    // Explicit member quotas are hard caps. Optional automatic invitations
+    // remain available to clients using the original uniform rounds setting.
+    let invite = !explicit && mode == Mode::Discussion && p.followups && team.len() > 1;
     let curl = p.curl_write;
     ensure!(
         !c.read_files
@@ -601,7 +644,10 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
     user.lookup = lookup;
     user.due = due;
     user.passes = passes;
-    user.audience = Some(if c.members.is_some() {
+    user.canvas = c.canvas_id.clone();
+    user.audience = Some(if explicit {
+        team.iter().map(|m|format!("{} × {}",mention(&m.name),limit(m))).collect::<Vec<_>>().join("、")
+    } else if c.members.is_some() {
         team.iter()
             .map(|m| mention(&m.name))
             .collect::<Vec<_>>()
@@ -627,6 +673,8 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
         due,
         pass: 1,
         passes,
+        canvas: c.canvas_id,
+        upstream: None,
     };
     if due != 0 {
         let timer = s.room.add(
@@ -642,10 +690,17 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
     }
     for pass in 1..=passes {
         for m in &team {
+            let total=limit(m);
+            if pass>total {continue}
+            let step=graph.as_ref().and_then(|v|v.get(&m.id));
+            let prompt=match step {
+                Some(n) if !n.prompt.is_empty()=>format!("{msg}\n\n本节点指令：{}",n.prompt),
+                _=>msg.into(),
+            };
             let write = edit && (m.engine != Actor::Api || curl);
             let id = s.job(
-                &m,
-                msg.into(),
+                m,
+                prompt,
                 if mode == Mode::Discussion {
                     "discussion"
                 } else {
@@ -659,8 +714,10 @@ fn enqueue(s: &mut State, c: Command) -> Result<()> {
             let j = s.get_mut(id)?;
             j.delivery = Some(Delivery {
                 pass,
-                allow_invite: invite && pass == passes,
-                due: if pass == passes { due } else { 0 },
+                passes: total,
+                upstream: step.map(|n|n.upstream.clone()),
+                allow_invite: invite && pass == total,
+                due: if pass == total { due } else { 0 },
                 ..delivery.clone()
             });
             j.lookup = lookup;
@@ -844,6 +901,8 @@ pub async fn command(
                 s.event("已保存会话权限与自动化设置");
             }
             "message" => enqueue(s, c)?,
+            "canvas" => crate::workflow::save(s,c.canvas.context("缺少画布")?)?,
+            "remove-canvas" => crate::workflow::remove(s,&c.canvas_id.context("缺少工作流")?,c.canvas_revision.context("缺少版本")?)?,
             "order" => {
                 ensure!(
                     c.stages.len() == s.team.len()

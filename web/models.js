@@ -9,7 +9,7 @@ function settingsPage(){
         '</div></div><div class="actions"><button class="outline" data-rename="'+esc(m.id)+'">编辑成员</button>'+
         '<button class="outline" data-probe="'+esc(m.id)+'">测试响应</button></div></div>').join('');
     return pageHead('系统设置','配置团队、会话权限和本机自动化。')+
-        '<div class="pagegrid">'+themePanel()+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
+        '<div class="pagegrid">'+systemPanel()+themePanel()+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
         '<p class="copy">执行顺序按数字从小到大排列，按序并行时同号成员一起运行。成员配置和任务结果保存在项目目录中的 @成员名 文件夹。</p></section>'+
         '<section class="panel">'+head('settings','本机配置','<button class="outline" data-config>编辑配置</button>')+
         settingRow('程序版本',db.version)+settingRow('项目目录',db.root)+settingRow('并发上限',c.daily_reported_usd_limit?'1（费用逐项结算）':c.max_parallel_tasks)+
@@ -191,7 +191,7 @@ function roomQuick(){
     if(!box)return;
     if(box.value.trim()){notify('草稿已保留。清空输入框后可填入示例。');return;}
     if(policy.network===false){notify('请在会话设置开启联网检索');return;}
-    roomMode='discussion';roomSchedule='parallel';roomSource='moltbook';roomDelay=1;roomTarget='*';roomPasses=1;
+    roomMode='discussion';roomSchedule='parallel';roomSource='moltbook';roomDelay=1;roomTarget='*';roomPasses=1;loadAnswers();answerPrefs.clear();
     box.value=roomDraft='各自查询 Moltbook 论坛的信息，1 分钟后发总结。';
     $('room-target').value='*';$('room-delay').value=1;syncRoomOptions();box.focus();
 }
@@ -213,8 +213,7 @@ const roomKinds={user:'话题',reply:'成员发言',snapshot:'任务快照',repo
 
 function roomPage(){
     roomTeamKey='';
-    return pageHead('会话记录','与全体成员或单个成员自由讨论，也可以直接安排任务。')+
-      '<div id="room-pane" class="room-layout"><section class="panel room-thread">'+
+    return '<div id="room-pane" class="room-layout"><section class="panel room-thread">'+
       head('team','会话记录','<div class="room-actions"><span id="room-count" class="meta"></span><div id="room-history"></div></div>')+
       '<div class="error" id="room-error" role="status"></div><div id="room-feed" role="log" aria-live="off"></div>'+
       '<div id="room-pending" role="status" class="meta"></div>'+
@@ -223,8 +222,8 @@ function roomPage(){
       '<label>发给<select id="room-target" required></select></label></div>'+
       '<div class="room-options room-toolset">'+optionField('room-source','联网检索',sourceNames,roomSource)+
       '<label>定时总结（分钟后）<input id="room-delay" type="number" value="'+Number(roomDelay)+'" min="0" max="1440" step="1" required></label>'+
-      optionField('room-passes','讨论轮数',{'1':'1 轮','2':'2 轮','3':'3 轮','4':'4 轮'},String(roomPasses))+'</div>'+
-      '<div class="meta" id="room-hint"></div>'+
+      optionField('room-passes','统一回答次数',{'1':'1 次','2':'2 次','3':'3 次','4':'4 次','custom':'已分别设置'},String(roomPasses))+'</div>'+
+      '<div id="room-answers"></div><div class="meta" id="room-hint"></div>'+
       '<textarea id="room-message" rows="3" aria-label="消息内容" maxlength="8000" required placeholder="输入消息…">'+esc(roomDraft)+'</textarea>'+
       '<div class="room-sendrow"><label class="check" id="room-read-access"><input type="checkbox" id="room-read">本次允许 API 读取项目文本</label><label class="check" id="room-access"><input type="checkbox" id="room-edit">允许编辑独立工作树</label>'+
       '<button type="submit" class="primary">'+ico('send')+'<span id="room-send-label">发送</span></button></div></form></section>'+
@@ -329,7 +328,7 @@ function roomSettings(){
         '<div class="error" id="dlg-error" role="alert"></div><div class="modal-actions"><button class="primary" type="submit">保存设置</button></div></form>');
 }
 
-const modeNames={discussion:'讨论',task:'任务'};
+const modeNames={discussion:'自由讨论',task:'任务'};
 const scheduleNames={staged:'按序并行',parallel:'全员并行',serial:'逐个运行'};
 const permissionNames={read:'只读',ask:'每次勾选授权',worktree:'默认允许编辑独立工作树'};
 let roomRead=false;
@@ -390,6 +389,11 @@ function manualPermission(){
         '<span class="meta">API（curl）'+(canEdit()&&policy.curlWrite?'授权后可编辑':'不写文件')+'</span>';
 }
 function changeRoomOptions(el){
+    if(el.dataset.answers){
+        for(const m of roomRecipients())if(!answerPrefs.has(m.id))answerPrefs.set(m.id,roomPasses);
+        answerPrefs.set(el.dataset.answers,Number(el.value));
+        rememberAnswers();syncRoomOptions();return;
+    }
     switch(el.id){
         case 'room-target':roomRead=false;roomTarget=el.value;paintRoom();return;
         case 'room-mode':roomRead=false;roomMode=el.value;roomEdit=defaultEdit();break;
@@ -398,7 +402,11 @@ function changeRoomOptions(el){
         case 'room-edit':roomRead=false;roomEdit=el.checked;break;
         case 'room-source':roomSource=el.value;break;
         case 'room-delay':roomDelay=Number(el.value);break;
-        case 'room-passes':roomPasses=Number(el.value);break;
+        case 'room-passes':
+            if(el.value==='custom')return;
+            roomPasses=Number(el.value);
+            for(const m of roomRecipients())answerPrefs.delete(m.id);
+            rememberAnswers();break;
         default:return;
     }
     syncRoomOptions();
@@ -411,7 +419,10 @@ function syncRoomOptions(){
     $('room-source').disabled=policy?.network===false;
     $('room-source').value=policy?.network===false?'off':roomSource;
     $('room-passes').disabled=task;
-    $('room-passes').value=task?'1':String(roomPasses);
+    const {custom,total}=replyPlan();
+    $('room-passes').querySelector('[value=custom]').disabled=true;
+    $('room-passes').value=task?'1':custom?'custom':String(roomPasses);
+    drawAnswers();
     const members=db.state.team.filter(m=>!single||m.id===roomTarget);
     const editAllowed=task&&canEdit()&&(policy?.curlWrite||members.some(m=>m.engine!=='Api'));
     $('room-access').hidden=!editAllowed;
@@ -428,17 +439,17 @@ function syncRoomOptions(){
     const editing=roomEdit&&canEdit()&&(policy.curlWrite||db.state.team.some(m=>(!single||m.id===roomTarget)&&m.engine!=='Api'));
     const access=task?((editing?'允许编辑独立工作树。':'本次只读。')+
         (policy?.curlWrite&&roomEdit&&canEdit()?'API 可使用本地文件工具。':$('room-read').checked?'本轮 API 可读取项目文本。':members.some(m=>m.engine==='Api')?(policy.curlRead&&!editing?'勾选下方选项可授权读取项目文本。':policy.curlWrite?'本轮未授权 API 编辑。':'API 文件权限请在会话设置中开启。'):'')):
-        '自由讨论，不受职位限制，不执行任务。'+(!single&&policy?.followups?'可通过 @ 追问。':'');
+        '自由讨论，不受职位限制，不执行任务。'+(!single&&!custom&&policy?.followups?'可通过 @ 追问。':'');
     const cap=db.settings.daily_reported_usd_limit?1:db.settings.max_parallel_tasks;
     const bound=single||roomSchedule==='serial'?'':' 本机最多同时运行 '+cap+' 项。';
     const source=policy?.network===false?'联网权限已关闭。':roomSource==='off'?'本轮关闭检索。':roomSource==='auto'?'按提问自动检索。':'使用 '+sourceNames[roomSource]+'。';
-    const extra=roomPasses>1&&!task?'每人发言 '+roomPasses+' 轮，逐轮计费。':'';
+    const extra=custom&&!task?(total?'本次按设定次数回答，不自动追问。':'请至少让一位成员回答。'):roomPasses>1&&!task?'每人发言 '+roomPasses+' 轮，逐轮计费。':'';
     $('room-hint').textContent=access+source+plan+bound+extra;
 }
 function historyLabel(t){
     if(t.kind==='report')return '进度汇报';
-    return [modeNames[t.mode],t.passes>1&&t.pass?'第 '+t.pass+' / '+t.passes+' 轮':'',lookupLabel(t.lookup),t.single?'单人':scheduleNames[t.schedule],t.round?'批次 '+String(t.round).slice(0,8):'',
-        t.stage>0?'顺序 '+t.stage:'',t.mode==='task'&&typeof t.edit==='boolean'?(t.edit?'已授权编辑':'只读'):''].filter(Boolean).join(' · ');
+    return [modeNames[t.mode],t.passes>1&&t.pass?'第 '+t.pass+' / '+t.passes+' 轮':'',lookupLabel(t.lookup),t.canvas?'节点工作流':t.single?'单人':scheduleNames[t.schedule],t.round?'批次 '+String(t.round).slice(0,8):'',
+        t.stage>0?(t.canvas?'层级 ':'顺序 ')+t.stage:'',t.mode==='task'&&typeof t.edit==='boolean'?(t.edit?'已授权编辑':'只读'):''].filter(Boolean).join(' · ');
 }
 function paintPending(turns,jobs){
     const groups=new Map();
@@ -454,3 +465,112 @@ function paintPending(turns,jobs){
     $('room-pending').innerHTML=clocks+(db.state.mode!=='ready'?'<div class="actions">调度已暂停，消息将排队。'+btn('resume','outline','恢复派单')+'</div>':'')+
         Array.from(groups,([key,people])=>'<div class="pending-row"><b>'+esc(key)+'</b>'+people.join('')+'</div>').join('');
 }
+// Preferences are scoped to this project and browser. Single follow-ups and
+// one-click examples can still opt back into just one reply.
+let answerPrefs=null;
+const answerKey=()=> 'evoagent.answers.v1:'+db.root;
+function loadAnswers(){
+    if(answerPrefs!==null)return;
+    answerPrefs=new Map();
+    try {
+        const obj=JSON.parse(localStorage.getItem(answerKey())||'{}');
+        for(const [id,n] of Object.entries(obj))if(Number.isInteger(n)&&n>=0&&n<=4)answerPrefs.set(id,n);
+    }catch{}
+}
+function rememberAnswers(){
+    try{localStorage.setItem(answerKey(),JSON.stringify(Object.fromEntries(answerPrefs)));}
+    catch{notify('当前浏览器无法记住设置，本页仍可使用');}
+}
+function roomRecipients(){
+    return orderedTeam(db.state.team).filter(m=>roomTarget==='*'||roomTarget===m.id);
+}
+function replyPlan(){
+    loadAnswers();
+    const members=roomRecipients();
+    const counts=Object.fromEntries(members.map(m=>[m.id,answerPrefs.get(m.id)??roomPasses]));
+    const total=Object.values(counts).reduce((a,b)=>a+b,0);
+    return {members,counts,total,custom:members.some(m=>answerPrefs.has(m.id))};
+}
+function answerBody(){
+    if(roomMode!=='discussion')return {passes:1};
+    const plan=replyPlan();
+    if(!plan.total)throw Error('请至少让一位成员回答');
+    return plan.custom?{answerCounts:plan.counts}:{passes:roomPasses};
+}
+function drawAnswers(){
+    const box=$('room-answers'),task=roomMode==='task';
+    box.hidden=task;
+    if(task)return;
+    const {members,counts,total,custom}=replyPlan();
+    const key=JSON.stringify([members.map(m=>[m.id,m.name]),counts,custom]);
+    if(box.dataset.key===key)return;
+    box.dataset.key=key;
+    const focusId=document.activeElement?.dataset.answers;
+    box.innerHTML='<div class="answer-title"><b>每位 AI 的回答次数</b><span>共 '+total+' 次</span>'+
+        '<button type="button" class="flat" id="answers-reset">恢复统一次数</button></div>'+
+        '<div class="answer-list">'+members.map(m=>'<label><span title="'+esc(m.name)+'">'+esc(m.name)+'</span>'+
+        '<select aria-label="'+esc(m.name)+'的回答次数" data-answers="'+esc(m.id)+'">'+[0,1,2,3,4].map(n=>
+        '<option value="'+n+'" '+(n===counts[m.id]?'selected':'')+'>'+(n?n+' 次':'跳过')+'</option>').join('')+'</select></label>').join('')+'</div>';
+    if(focusId)Array.from(box.querySelectorAll('select')).find(el=>el.dataset.answers===focusId)?.focus({preventScroll:true});
+}
+document.addEventListener('click',ev=>{
+    if(ev.target.closest('#answers-reset')){
+        for(const m of roomRecipients())answerPrefs.delete(m.id);
+        rememberAnswers();syncRoomOptions();
+    }
+    if(ev.target.closest('#sys-refresh'))updateSystem(true);
+});
+
+// Sample separately from the project revision and leave the rest of the page
+// untouched. An unavailable reading is displayed as unknown, never zero.
+let sysData=null,sysReading=false,sysLast=0,sysFailure='',sysDisk='',sysHistory=[];
+const diskSize=n=>!Number.isFinite(n)?'—':(n/1073741824).toFixed(1)+' GB';
+const sysGlyph={
+ cpu:'<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/>',
+ memory:'<rect x="2" y="5" width="20" height="13" rx="2"/><path d="M3 14h18M6 9v2m4-2v2m4-2v2m4-2v2M6 18v2m4-2v2m4-2v2m4-2v2"/>',
+ disk:'<rect x="2" y="12" width="20" height="8" rx="3"/><path d="m2 14 3-9q.4-1 2-1h10q1.6 0 2 1l3 9M6 16h.3m3.7 0h.3"/>'
+};
+function sysCard(type,title,details,percent,extra=''){
+    const value=Number.isFinite(percent)?Math.max(0,Math.min(100,percent)):null;
+    const percentText=value===null?'—':value.toFixed(1)+'%';
+    return '<div class="sys-card sys-'+type+'"><div class="sys-title"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">'+sysGlyph[type]+'</svg>'+esc(title)+extra+
+        '</div><div class="sys-value"><strong>'+percentText+'</strong>'+ (type==='cpu'?trend():'')+'</div><div class="sys-meter"><i style="width:'+(value??0)+'%"></i></div>'+
+        '<div class="sys-detail">'+esc(details)+'</div></div>';
+}
+function trend(){
+    if(sysHistory.length<2)return '';
+    return '<svg class="sys-trend" viewBox="0 0 108 32" aria-label="CPU 近期使用率"><polyline points="'+sysHistory.map((p,i)=>(2+104*i/(sysHistory.length-1))+','+(30-p*.28)).join(' ')+'" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+}
+function systemPanel(){
+    return '<section class="panel wide" id="system-panel">'+head('run','系统运行信息','<div class="sys-actions"><span id="sys-time"></span><button class="outline" type="button" id="sys-refresh">刷新</button></div>')+'<div id="sys-cards"></div></section>';
+}
+function paintSystem(){
+    if(!$('sys-cards'))return;
+    const d=sysData,c=d?.cpu,disks=d?.disks||[];
+    const disk=disks.find(v=>v.label===sysDisk)||disks[0];
+    if(disk)sysDisk=disk.label;
+    const fallback=d?'暂无数据':'正在读取…';
+    const info=v=>v?'已用 '+diskSize(v.used)+' · 可用 '+diskSize(v.free)+' / 共 '+diskSize(v.total):fallback;
+    const pct=v=>v?.total?100*v.used/v.total:null;
+    const choose=disks.length>1?'<select aria-label="选择磁盘" id="sys-disk">'+disks.map(v=>'<option '+(v.label===sysDisk?'selected':'')+' value="'+esc(v.label)+'">'+esc(v.label)+(v.project?' 项目盘':'')+'</option>').join('')+'</select>':'';
+    if(document.activeElement?.id!=='sys-disk')$('sys-cards').innerHTML=
+        sysCard('cpu','CPU 使用率',c?.logical?c.logical+' 个逻辑处理器 · 全系统':fallback,c?.percent)+
+        sysCard('memory','物理内存',info(d?.memory),pct(d?.memory))+
+        sysCard('disk','存储'+(!choose&&disk?' · '+disk.label:''),info(disk),pct(disk),choose);
+    $('sys-refresh').disabled=sysReading;
+    $('sys-time').textContent=sysFailure?sysFailure+(d?' · 上次 '+clock(d.sampledAt):''):d?clock(d.sampledAt)+' 更新 · 每 3 秒刷新':'采样中…';
+}
+async function updateSystem(force=false){
+    if(page!=='settings'||!$('system-panel')||document.hidden)return;
+    if(sysReading||(!force&&Date.now()-sysLast<2900)){paintSystem();return;}
+    sysLast=Date.now();sysReading=true;paintSystem();
+    try{
+        sysData=await request('system');
+        if(Number.isFinite(sysData?.cpu?.percent))sysHistory=[...sysHistory.slice(-19),sysData.cpu.percent];
+        sysFailure='';
+    }catch{sysFailure='读取失败，请检查本机服务';}
+    finally{sysReading=false;paintSystem();}
+}
+document.addEventListener('change',e=>{if(e.target.id==='sys-disk'){sysDisk=e.target.value;e.target.blur();paintSystem();}});
+setInterval(()=>{if(Date.now()-sysLast>=2900)updateSystem();},500);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateSystem(true)});

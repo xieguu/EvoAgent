@@ -24,7 +24,7 @@ impl Defaults {
     }
     fn read(&mut self)->Result<()> {
         let text=fs::read_to_string(&self.file)?;
-        let doc:toml::Value=toml::from_str(text.trim_start_matches('\u{feff}')).context("TOML 格式有误")?;
+        let doc=crate::codex_config::parse(text.trim_start_matches('\u{feff}')).context("TOML 格式有误")?;
         let profile=doc.get("profile").and_then(|v|v.as_str()).and_then(|k|doc.get("profiles")?.get(k));
         let field=|n:&str|profile.and_then(|p|p.get(n)).or_else(||doc.get(n)).and_then(|v|v.as_str()).unwrap_or("").trim().to_owned();
         self.model=field("model");self.provider=field("model_provider");self.effort=field("model_reasoning_effort");
@@ -38,7 +38,7 @@ impl Defaults {
             self.key_env=val("env_key");self.provider_key=Some(val("experimental_bearer_token")).filter(|s|!s.is_empty());
             self.accepts_api_key_file=p.and_then(|p|p.get("requires_openai_auth")).and_then(|v|v.as_bool())==Some(true);
         }
-        if let Some(projects)=doc.get("projects").and_then(|p|p.as_table()){
+        if let Some(projects)=doc.get("projects").and_then(|p|p.as_object()){
             self.projects=projects.iter().filter(|(path,v)|v.get("trust_level").and_then(|v|v.as_str())==Some("trusted") && Path::new(path).is_absolute() && Path::new(path).is_dir()).map(|(path,_)|path.clone()).take(32).collect();
         }
         self.status="已读取本机 Codex 配置".into();Ok(())

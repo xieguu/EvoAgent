@@ -1,3 +1,6 @@
+mod workflow;
+mod system;
+mod codex_config;
 mod engine;
 mod room;
 mod online;
@@ -302,6 +305,7 @@ fn read_events(app:&App,id:u64)->Result<Vec<Value>> {
 }
 fn project_api(app: App) -> Router {
     Router::new().route("/api/state", get(state))
+    .route("/api/system", get(system::read))
     .route("/api/room",get(room::get)).route("/api/room/{op}",post(room::command))
     .route("/api/messages", post(send)).route("/api/member", post(members::save)).route("/api/control", post(control))
     .route("/api/model-test",post(members::probe)).route("/api/settings",post(settings::save))
