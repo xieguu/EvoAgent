@@ -1,0 +1,10 @@
+﻿EvoAgent 0.10.0 离线推广包
+
+1. 将整个展示包解压到同一个文件夹，保留原文件名。
+2. 用 Edge 或 Chrome 双击打开 index.html，即可离线查看产品主页、互动示例及中文视频。
+3. 需要启动软件时，再解压 EvoAgent-Windows-0.10.0-x64.zip，打开其中的 Start.bat。模型服务需要单独配置。
+4. 如需自行部署，将 index.html、MP4 视频和 Windows ZIP 原样放在网站同一目录。图片、样式、交互脚本和字幕都已嵌入网页。
+
+文件校验 SHA-256
+81be296ac1bff791f354f1538cdbbef3fd84daa830254a5ec738c6243ca151b8  EvoAgent-Windows-0.10.0-x64.zip
+526b468b17dacba9324c04fa99ccd1b3909eb67771eda64cfe2852a0c88ab11c  EvoAgent-0.10.0-Tutorial-zh-CN.mp4
