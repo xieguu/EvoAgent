@@ -48,6 +48,9 @@ if not exist "%evoService%" (
     if defined pauseOnError pause
     exit /b 1
 )
+echo EvoAgent 0.11.0 - Windows x64
+echo Offline demo: http://127.0.0.1:47832/demo
+echo Keep this window open while using EvoAgent.
 "%evoService%" --launch
 set "result=%errorlevel%"
 popd

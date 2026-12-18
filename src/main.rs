@@ -1,4 +1,10 @@
 mod workflow;
+mod prompts;
+mod images;
+mod simulator;
+mod studio;
+mod integration;
+mod verification;
 mod system;
 mod codex_config;
 mod engine;
@@ -66,17 +72,35 @@ async fn guard(req:Request, next:Next)->Response {
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert("x-frame-options", "DENY".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
-    headers.insert("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
+    headers.insert("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
     res
 }
 struct WebHost {
     config: PathBuf,
     data: PathBuf,
     api: OnceLock<Router>,
+    demo: OnceLock<Router>,
     initializing: Mutex<()>,
 }
 
 impl WebHost {
+    // The demo has a separate store and a restricted router. Visiting /demo
+    // never binds a project and cannot start any configured model.
+    fn demo_api(&self) -> Result<Router> {
+        if let Some(api) = self.demo.get() { return Ok(api.clone()); }
+        let _guard = self.initializing.lock().unwrap();
+        if let Some(api) = self.demo.get() { return Ok(api.clone()); }
+        let app = App::open_sandbox(self.data.join("offline"))?;
+        let router = Router::new()
+            .route("/api/demo/state", get(state))
+            .route("/api/demo/studio", post(studio::command))
+            .route("/api/demo/studio/{id}/download", get(studio::download))
+            .with_state(app.clone());
+        self.demo.set(router.clone()).map_err(|_| anyhow::anyhow!("体验空间初始化失败"))?;
+        tokio::spawn(engine::scheduler(app));
+        Ok(router)
+    }
+
     fn initialize(&self, root: Option<&std::path::Path>) -> Result<()> {
         let _guard = self.initializing.lock().unwrap();
         ensure!(self.api.get().is_none(), "项目已启动，请刷新打开控制台");
@@ -102,8 +126,8 @@ async fn index(Shared(host): Shared<Arc<WebHost>>) -> Response {
 }
 async fn assets(RoutePath(name): RoutePath<String>) -> Response {
     let mime = match name.as_str() {
-        "style.css" | "theme.css" | "flow.css" => "text/css; charset=utf-8",
-        "theme.js" | "flow.js" | "icons.js" | "community.js" | "app.js" | "models.js" | "setup.js" => "application/javascript; charset=utf-8",
+        "images.css" | "studio.css" | "style.css" | "theme.css" | "flow.css" => "text/css; charset=utf-8",
+        "images.js" | "studio.js" | "theme.js" | "flow.js" | "icons.js" | "community.js" | "app.js" | "models.js" | "setup.js" => "application/javascript; charset=utf-8",
         "art.webp" => "image/webp",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -126,6 +150,12 @@ async fn setup(Shared(host): Shared<Arc<WebHost>>, Json(input): Json<BindProject
 }
 
 async fn dispatch(Shared(host): Shared<Arc<WebHost>>, request: Request) -> Response {
+    if request.uri().path().starts_with("/api/demo/") {
+        return match host.demo_api() {
+            Ok(api) => api.oneshot(request).await.unwrap_or_else(|never| match never {}),
+            Err(e) => Fault(e).into_response(),
+        };
+    }
     match host.api.get() {
         Some(api) => api.clone().oneshot(request).await.unwrap_or_else(|never| match never {}),
         None => (StatusCode::CONFLICT, Json(json!({"error":"请先在首页选择要管理的项目目录"}))).into_response(),
@@ -143,19 +173,22 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
     for j in &mut snapshot.jobs {
         if room.outbox.contains(&j.id){j.output.clear();}
     }
+    let available=studio::available(&app, &snapshot);
     let lead=snapshot.team.iter().find(|m|m.id==LEAD_ID);
+    // Connection snapshots are internal to the scheduler.
+    for plan in &mut snapshot.studio { plan.hide_connections(); }
     let mut public=serde_json::to_value(&snapshot).expect("serializable state");
     public.as_object_mut().unwrap().remove("room");
     Json(json!({
-        "waiting":room.outbox, "state":public, "defaults":app.defaults.public(&cfg),
+        "sandbox":app.sandbox, "available":available, "waiting":room.outbox, "state":public, "defaults":app.defaults.public(&cfg),
         "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
         "settings":{
             "policy":policy,
             "endpoint":lead.map(|m|&m.profile.endpoint), "model":lead.map(|m|&m.profile.model),
             "codex_path":cfg.codex_path, "claude_path":cfg.claude_path,
-            "codex":process::resolve(&cfg, Actor::Codex,&Profile::default()).is_ok(),
-            "claude":process::resolve(&cfg, Actor::Claude,&Profile::default()).is_ok(), "lead_ready":lead.is_some_and(|m|app.ready(m).is_ok()),
+            "codex":!app.sandbox && process::resolve(&cfg, Actor::Codex,&Profile::default()).is_ok(),
+            "claude":!app.sandbox && process::resolve(&cfg, Actor::Claude,&Profile::default()).is_ok(), "lead_ready":!app.sandbox && lead.is_some_and(|m|app.ready(m).is_ok()),
             "iteration_interval_secs":cfg.iteration_interval_secs, "research_interval_secs":cfg.research_interval_secs,
             "research_scope":cfg.research_scope, "research_query":cfg.research_query, "iteration_goal":cfg.iteration_goal,
             "max_parallel_tasks":cfg.max_parallel_tasks, "cycle_cap":cfg.max_calls_per_cycle, "day_cap":cfg.max_calls_per_day, "timeout":cfg.task_timeout_secs, "cycle_edits":cfg.allow_cycle_edits, "daily_reported_usd_limit":cfg.daily_reported_usd_limit
@@ -190,6 +223,7 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
             }.into(),
             "stop"=> {
                 s.mode="stopped".into();
+                studio::cancel_all(s);
                 for j in &mut s.jobs {
                     if j.status=="running" {
                         j.cancel=true;
@@ -221,6 +255,7 @@ async fn control(Shared(app):Shared<App>, Json(req):Json<Action>)->Reply {
                 s.mode="paused".into();
             }
             "retry"=> {let id=req.id.context("缺少任务 ID")?;let old=s.get(id)?.clone();
+                ensure!(!studio::managed(&old),"请在任务中心重试整个计划，以保留有效分支和依赖");
                 ensure!(matches!(old.status.as_str(), "failed"|"interrupted"|"cancelled"), "仅可重试失败或中断的任务");
                 if let Some(c)=old.cycle {
                     ensure!(s.current().is_some_and(|v|v.id==c), "周期已经关闭");
@@ -305,6 +340,9 @@ fn read_events(app:&App,id:u64)->Result<Vec<Value>> {
 }
 fn project_api(app: App) -> Router {
     Router::new().route("/api/state", get(state))
+    .merge(images::routes())
+    .route("/api/studio",post(studio::command))
+    .route("/api/studio/{id}/download",get(studio::download))
     .route("/api/system", get(system::read))
     .route("/api/room",get(room::get)).route("/api/room/{op}",post(room::command))
     .route("/api/messages", post(send)).route("/api/member", post(members::save)).route("/api/control", post(control))
@@ -327,11 +365,12 @@ async fn serve(launch: bool) -> Result<()> {
         .context("端口 47831 已被占用。如果 EvoAgent 已经启动，请打开 http://127.0.0.1:47831/")?;
     let room_listener=if launch{Some(tokio::net::TcpListener::bind("127.0.0.1:47832").await
         .context("端口 47832 已被占用，请先关闭其他 EvoAgent 启动窗口")?)}else{None};
-    let host = Arc::new(WebHost { config, data, api: OnceLock::new(), initializing: Mutex::new(()) });
+    let host = Arc::new(WebHost { config, data, api: OnceLock::new(), demo: OnceLock::new(), initializing: Mutex::new(()) });
     if host.config.try_exists()? || root.is_some() || !launch {
         host.initialize(root.as_deref())?;
     }
-    let router = Router::new().route("/", get(index)).route("/assets/{name}", get(assets))
+    let router = Router::new().route("/", get(index))
+        .route("/demo",get(||web_file("index.html","text/html; charset=utf-8"))).route("/assets/{name}", get(assets))
         .route("/api/setup", post(setup).get(setup_suggestions)).fallback(dispatch)
         .layer(DefaultBodyLimit::max(65536)).layer(middleware::from_fn(guard)).with_state(host);
     println!("EvoAgent  http://127.0.0.1:47831");
@@ -355,6 +394,10 @@ fn main() {
                 1
             }
         });
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--simulate-cli")) {
+        if let Err(e) = simulator::cli() { eprintln!("{e:#}"); std::process::exit(1); }
+        return;
     }
     let launch = argument.as_deref() == Some(std::ffi::OsStr::new("--launch"));
     let result = tokio::runtime::Runtime::new()

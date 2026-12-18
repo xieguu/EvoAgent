@@ -201,7 +201,7 @@ async fn bounded(req: reqwest::RequestBuilder) -> Result<Vec<u8>> {
     Ok(body)
 }
 async fn results(req: reqwest::RequestBuilder) -> Result<Value> {
-    Ok(serde_json::from_slice(&bounded(req).await?).context("检索接口没有返回 JSON")?)
+    serde_json::from_slice(&bounded(req).await?).context("检索接口没有返回 JSON")
 }
 fn public_ip(ip: IpAddr) -> bool {
     match ip {

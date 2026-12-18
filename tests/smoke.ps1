@@ -1,4 +1,4 @@
-﻿[CmdletBinding()] param()
+﻿[CmdletBinding()] param([string]$Executable='')
 $ErrorActionPreference='Stop'
 $Repo=(Split-Path $PSScriptRoot -Parent)
 $Temp=Join-Path ([IO.Path]::GetTempPath()) ('evo-smoke-'+[guid]::NewGuid().ToString('N'))
@@ -29,11 +29,9 @@ try {
     try { $portTest.Connect('127.0.0.1',47831) } catch {}
     $occupied=$portTest.Connected; $portTest.Close()
     Assert-That (-not $occupied) '测试需要独占 47831，请先关闭正常服务。'
-    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $subdir = 'win-x64'
-    $Exe = Join-Path $Repo "runtime\$subdir\evoagent.exe"
+    $Exe = if ($Executable) { (Resolve-Path -LiteralPath $Executable).Path } else { Join-Path $Repo 'runtime\win-x64\evoagent.exe' }
     Assert-That (Test-Path -LiteralPath $Exe) '缺少随包服务，请完整解压。'
-    $Node=(Get-Command node.exe -ErrorAction Stop).Source
+    $Node=(Get-Command node -CommandType Application -ErrorAction Stop).Source
     $Mock=Join-Path $PSScriptRoot 'fixture.cjs'
     $PortFile=Join-Path $Temp 'mock.port'; $Project=Join-Path $Temp 'project'
     $null=New-Item -ItemType Directory -Path $Project -Force
@@ -96,7 +94,7 @@ try {
     Assert-That ($s.iteration_quiet_hours.end -eq '07:00' -and $s.moltbook_research) '重启后论坛和时段设置丢失'
     $null=Api 'schedule' @{hours=$null}
     Assert-That ($null -eq (Api 'state' $null).state.iteration_quiet_hours) '非迭代时段未清除'
-    Write-Host 'PASS: Windows CLI adapters, coordinator delegation, naming, accounting, restart recovery.'
+    Write-Host 'PASS: CLI adapters, coordinator delegation, naming, accounting, restart recovery.'
 } finally {
     if($Server -and -not $Server.HasExited){$Server.Kill();$Server.WaitForExit()}
     if($Fixture -and -not $Fixture.HasExited){$Fixture.Kill();$Fixture.WaitForExit()}

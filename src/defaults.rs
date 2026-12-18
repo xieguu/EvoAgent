@@ -3,7 +3,7 @@ use anyhow::{Context,Result};
 use serde_json::{Value,json};
 use std::{env,fs,path::{Path,PathBuf}};
 
-const BASE:&str="https://dsh.xiemaike.cc.cd/cpa/v1";
+pub(crate) const BASE:&str="https://dsh.xiemaike.cc.cd/cpa/v1";
 const MODEL:&str="gpt-6-luna";
 #[derive(Clone)]
 pub struct Defaults {
@@ -12,7 +12,7 @@ pub struct Defaults {
     pub projects:Vec<String>,
 }
 impl Defaults {
-    fn empty(file:PathBuf)->Self {
+    pub(crate) fn empty(file:PathBuf)->Self {
         Self {file,status:"未找到配置，使用预设".into(),model:String::new(),provider:String::new(),effort:String::new(),provider_base:String::new(),protocol:Wire::Chat,key_env:String::new(),provider_key:None,accepts_api_key_file:false,projects:Vec::new()}
     }
     pub fn load()->Self {

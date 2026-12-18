@@ -740,6 +740,7 @@ fn report(s: &mut State, app: &App) {
         .rev()
         .filter(|j| {
             j.role != "report"
+                && !crate::studio::managed(j)
                 && (active(j)
                     || j.ended
                         .is_some_and(|t| t > since || (t == since && !r.boundary.contains(&j.id))))
@@ -1191,7 +1192,6 @@ mod tests {
         assert!(minutes_after("1.5分钟后发总结", 0).is_err());
         assert!(minutes_after("", 1441).is_err());
         let mut s = State::default();
-        s.mode = "ready".into();
         enqueue(
             &mut s,
             Command {

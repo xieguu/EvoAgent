@@ -49,6 +49,7 @@ impl Profile {
         Self { model: cfg.api_model.clone(), endpoint: cfg.api_endpoint.clone(), protocol:crate::wire::split(&cfg.api_endpoint).ok().and_then(|(_,w)|w), ..Self::default() }
     }
     pub fn validate(&self, actor: Actor) -> Result<()> {
+        ensure!(self.entry != crate::simulator::ENTRY, "模拟入口仅允许任务中心内部调用");
         for v in [&self.model, &self.entry, &self.provider, &self.effort, &self.endpoint] {
             ensure!(v.len() <= 2048 && !v.chars().any(char::is_control), "配置项过长或包含控制字符");
         }
@@ -173,6 +174,7 @@ pub struct Cycle {
 }
 #[derive(Clone,Serialize,Deserialize)]
 pub struct State {
+    #[serde(default)] pub studio:Vec<crate::studio::Run>,
     #[serde(default)] pub room:crate::room::Room,
     #[serde(default)] pub workflows:Vec<crate::workflow::Canvas>,
     #[serde(default)] pub iteration_quiet_hours: Option<crate::schedule::QuietHours>,
@@ -195,7 +197,7 @@ impl Default for State {
     fn default()->Self {
         Self {
             room:Default::default(),
-            workflows:vec![],
+            workflows:vec![], studio:vec![],
             iteration_quiet_hours: None,
             moltbook_research: false,
             revision:0,
@@ -219,6 +221,7 @@ impl State {
     pub fn event(&mut self, s:impl Into<String>) {
         self.events.push((now(), s.into()));
     }
+    #[expect(clippy::too_many_arguments, reason = "The scheduler and legacy room share one job constructor")]
     pub fn job(&mut self, member:&Member, prompt:String, role:&str, parent:Option<u64>, cycle:Option<u64>, edit:bool, workspace:Option<String>)->u64 {
         let id=self.id();
         self.jobs.push(Job {
@@ -274,6 +277,7 @@ impl State {
         self.cycles.last().filter(|c|c.ended.is_none())
     }
     pub fn recover(&mut self) {
+        crate::studio::recover(self);
         let mut interrupted=false;
         for j in &mut self.jobs {
             if j.status=="running" {
@@ -291,7 +295,7 @@ impl State {
     }
 }
 pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub defaults:Arc<crate::defaults::Defaults>, pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+#[derive(Clone)] pub struct App {pub sandbox:bool, pub defaults:Arc<crate::defaults::Defaults>, pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
         Self::open_with_config(cfg, data, config_path, || Ok(()))
@@ -299,6 +303,20 @@ impl App {
 
     pub fn open_with_config(cfg: Config, data: PathBuf, config_path: PathBuf,
             save_config: impl FnOnce() -> Result<()>) -> Result<Self> {
+        Self::open_inner(cfg,data,config_path,false,save_config)
+    }
+
+    pub fn open_sandbox(data:PathBuf)->Result<Self>{
+        let root=data.join("project");
+        std::fs::create_dir_all(&root)?;
+        let mut cfg:Config=serde_json::from_str(include_str!("../config.example.json"))?;
+        cfg.project_root=root.to_string_lossy().into_owned();
+        cfg.project_name="离线体验空间".into();
+        Self::open_inner(cfg,data.join("data"),PathBuf::new(),true,|| Ok(()))
+    }
+
+    fn open_inner(cfg:Config,data:PathBuf,config_path:PathBuf,sandbox:bool,
+        save_config:impl FnOnce()->Result<()>) -> Result<Self>{
         ensure!((1..=32).contains(&cfg.max_parallel_tasks), "max_parallel_tasks 须为 1–32 的整数");
         ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");
         let root=Path::new(&cfg.project_root).canonicalize().context("项目目录不存在")?;
@@ -310,7 +328,7 @@ impl App {
         let db=Database::create(data.join("state.redb"))?;
         let tx=db.begin_write()?;
         let mut state:State;
-        let defaults=Arc::new(crate::defaults::Defaults::load());
+        let defaults=Arc::new(if sandbox { crate::defaults::Defaults::empty(PathBuf::new()) } else { crate::defaults::Defaults::load() });
         {
             let mut table=tx.open_table(TABLE)?;
             let recorded=table.get("root")?.map(|v|v.value().to_vec());
@@ -348,7 +366,7 @@ impl App {
         save_config()?;
         tx.commit()?;
         Ok(Self {
-            defaults,live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
+            sandbox,defaults,live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
             state:Arc::new(Mutex::new(state)),
             db:Arc::new(db),
             root,
@@ -379,7 +397,7 @@ impl App {
         let val=f(&mut next,&mut key)?;
         if next.serial>lock.serial {
             let cfg=self.config();
-            for j in next.jobs.iter_mut().filter(|j|j.id>lock.serial){
+            for j in next.jobs.iter_mut().filter(|j|j.id>lock.serial && !crate::studio::local(j)){
                 j.profile=self.defaults.effective(&cfg,j.actor,&j.profile);
             }
         }

@@ -1,5 +1,9 @@
 const demo=document.body.dataset.preview==='yes';
-const pages=[['overview','项目总览','grid'],['room','会话记录','send'],['flow','节点工作流','flow'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['tests','模型测试','run'],['settings','系统设置','settings']];
+// The isolated demonstration shares the view code, never the bound project's API or routes.
+const studioSandbox=location.pathname==='/demo';
+const apiRoot=studioSandbox?'/api/demo/':'/api/';
+const studioNav=['studio','任务中心','rocket'];
+const pages=studioSandbox?[studioNav]:[studioNav,['overview','项目总览','grid'],['room','会话记录','send'],['flow','节点工作流','flow'],['images','图片工坊','box'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['tests','模型测试','run'],['settings','系统设置','settings']];
 const label={waiting:'等待定时发送',Lead:'API（curl）',Api:'API（curl）',Agy:'agy CLI',Codex:'Codex CLI',Claude:'Claude CLI',ready:'就绪',paused:'已暂停',pausing:'暂停中',stopped:'已停止',queued:'待执行',running:'执行中',done:'已完成',failed:'失败',cancelled:'已终止',interrupted:'已中断',superseded:'已重试',iteration:'项目迭代',research:'信息更新',core:'核心记忆',exploration:'探索记忆'};
 const memNames={core:'核心记忆',iteration:'迭代记忆',exploration:'探索记忆'};
 const actLabels={resume:'启动 / 恢复',pause:'暂停派单',stop:'停止运行',research:'手动信息更新',iteration:'手动项目迭代',end_cycle:'结束当前周期',auto_on:'开启自动循环',auto_off:'关闭自动循环',retry:'重试'};
@@ -15,28 +19,48 @@ const stageOf=m=>'顺序 '+(m.stage??1);
 const memberInfo=m=>stageOf(m)+' · '+(m.position||'项目成员');
 const orderedTeam=team=>[...team].sort((a,b)=>(a.stage??1)-(b.stage??1));
 const validPage=key=>pages.some(p=>p[0]===key);
-let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'overview';
+let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'studio';
 let tab='core',query='',logq='',span=7,draft='',edit=false,toastTimer,refreshing=false,jobOpen=null,lastRender='';
 function notify(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
 async function request(route,p){
     if(demo)return demoRequest(route,p);
     const opt={headers:{'X-Evo-Request':'1'}};if(p){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(p);}
-    const res=await fetch('/api/'+route,opt);if(res.status===204)return null;let v;try{v=await res.json()}catch{throw Error('本机服务未响应，请检查启动窗口')}
+    const res=await fetch(apiRoot+route,opt);if(res.status===204)return null;let v;try{v=await res.json()}catch{throw Error('本机服务未响应，请检查启动窗口')}
     if(!res.ok)throw Error(v.error||'请求失败');return v;
 }
+let refreshId=0;
 async function refresh(force=false){
-    if(refreshing && !force)return;refreshing=true;
-    try{if(!demo){const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));if(updated){db=updated;applyPolicy(db.settings.policy);}}const key=JSON.stringify(db)+quietNow();
+    if(refreshing && !force)return;
+    refreshing=true;
+    const id=++refreshId;
+    try{
+        if(!demo){
+            const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));
+            // A button may force a newer read while the previous poll is still in flight.
+            if(id!==refreshId)return;
+            if(updated){db=updated;applyPolicy(db.settings?.policy);}
+        }
+        // The server advances revision for every saved change. Avoid serializing
+        // the complete job log on each 204 response.
+        const key=(demo?JSON.stringify(db):String(db.state.revision))+quietNow();
         if(force||key!==lastRender){lastRender=key;render();}
-        $('badge').textContent=demo?'交互演示':'本机已连接';
+        $('badge').textContent=studioSandbox?'离线模拟':demo?'交互演示':'本机已连接';
         if(['room','settings'].includes(page))await refreshRoom();
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
-    }catch(e){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}
-    finally{refreshing=false}
+    }catch(e){if(id===refreshId){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}}
+    finally{if(id===refreshId)refreshing=false;}
 }
 function nav(){
+    if(studioSandbox){
+        document.body.classList.add('studio-sandbox');
+        $('page-name').textContent='任务中心';
+        $('nav').innerHTML='<a href="/" class="outline">'+ico('grid')+'返回项目</a>';
+        $('side-mode').textContent='独立演示环境';
+        $('side-detail').textContent='无须配置密钥';
+        return;
+    }
     $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+(page===key?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
-    $('page-name').textContent=pages.find(p=>p[0]===page)[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=demo?'交互演示':'本机已连接';
+    $('page-name').textContent=pages.find(p=>p[0]===page)[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=studioSandbox?'离线模拟':demo?'交互演示':'本机已连接';
 }
 function pageHead(title,sub){return '<div class="pagehead"><h1>'+title+'</h1><p>'+sub+'</p></div>'}
 function head(icon,title,extra=''){return '<div class="panelhead"><h2 class="sectiontitle">'+ico(icon)+title+'</h2>'+extra+'</div>'}
@@ -115,6 +139,8 @@ function costPage(){const s=db.state;return pageHead('成本统计','仅汇总�
 function render(){
     if(!db)return;const active=document.activeElement;const focusId=active?.id;const sel=(active?.tagName==='INPUT')?[active.selectionStart,active.selectionEnd]:null;
     nav();
+    if(page==='studio'){renderStudio();return;}
+    if(page==='images'){if(!$('image-studio'))$('main').innerHTML=imageStudio();return;}
     if(page==='flow'){renderFlow();return;}
     if(page==='room'){
         if(!$('room-pane')){$('main').innerHTML=roomPage();roomViewKey='';}
@@ -135,9 +161,15 @@ function participant(id){
 }
 function openJob(id){
     const j=db.state.jobs.find(x=>x.id===Number(id));if(!j)return;jobOpen=j.id;const m=getMember(j.member_id),u=j.usage||{};
-    modal('任务 #'+j.id,'<p class="meta">投递给 '+esc(mention(j.addressed_as))+(m?.name!==j.addressed_as?' · 当前名 '+esc(m?.name):'')+' · '+esc(memberInfo(j))+' · '+esc(label[j.actor])+'</p><div id="job-live"></div><div class="detail"><h3>任务</h3><pre>'+esc(j.prompt)+'</pre><h3>最近输出事件</h3><pre id="job-log">正在读取…</pre></div>');updateJobLog(j.id);
+    modal('任务 #'+j.id,'<p class="meta">投递给 '+esc(mention(j.addressed_as))+(m&&m.name!==j.addressed_as?' · 当前名 '+esc(m?.name):'')+' · '+esc(memberInfo(j))+' · '+esc(label[j.actor])+'</p><div id="job-live"></div><div class="detail"><h3>任务</h3><pre>'+esc(j.prompt)+'</pre><h3>最近输出事件</h3><pre id="job-log">正在读取…</pre></div>');updateJobLog(j.id);
 }
-function liveInfo(j){const u=j.usage||{};return '<div class="detail">'+settingRow('状态',label[jobStatus(j)])+settingRow('文件权限',j.api_read?'仅本次读取项目文本':j.edit?'编辑独立工作树':'未授权写入')+settingRow('请求模型',j.profile?.model||'本机默认')+settingRow('接口返回模型',j.usage?.model||'未报告')+(j.actor==='Api'&&j.extra_calls?settingRow('API 请求数',1+j.extra_calls):'')+(j.delivery?settingRow('会话',historyLabel({...j.delivery,stage:j.stage,edit:j.edit,lookup:j.lookup})):'')+(j.parent?settingRow('上级任务','#'+j.parent):'')+(j.cycle?settingRow('所属周期','#'+j.cycle):'')+settingRow('开始 / 结束',clock(j.started)+' / '+clock(j.ended))+(j.pid?settingRow('宿主进程 PID',j.pid):'')+(j.exit_code!=null?settingRow('退出码',j.exit_code):'')+(j.workspace?settingRow('隔离工作树',j.workspace):'')+settingRow('输入 / 输出 Token',(u.input??'—')+' / '+(u.output??'—'))+settingRow('缓存输入 / 推理 Token',(u.cached??'—')+' / '+(u.reasoning??'—'))+settingRow('已报告费用',u.usd!=null?'$'+u.usd:'待报告')+refsFor(j)+(j.output?'<h3>结果</h3><pre>'+esc(j.output)+'</pre>':'')+(j.changes?'<h3>修改范围</h3><pre>'+esc(j.changes)+'</pre>':'')+(j.error?'<h3>失败原因</h3><pre>'+esc(j.error)+'</pre>':'')+( ['failed','cancelled','interrupted'].includes(j.status)?'<div class="modal-actions"><button class="outline" data-retry="'+j.id+'">按当前调用配置重试</button></div>':'')+'</div>'}
+function liveInfo(j){
+    const u=j.usage||{},run=db.state.studio?.find(r=>r.id===j.parent);
+    let actions='';
+    if(run)actions='<div class="modal-actions"><button class="outline" data-st-run="'+run.id+'">查看任务中心计划 #'+run.id+'</button></div>';
+    else if(['failed','cancelled','interrupted'].includes(j.status))actions='<div class="modal-actions"><button class="outline" data-retry="'+j.id+'">按当前调用配置重试</button></div>';
+    return '<div class="detail">'+settingRow('状态',label[jobStatus(j)])+settingRow('文件权限',run?.demo?'仅演示目录':j.api_read?'仅本次读取项目文本':j.edit?'编辑独立工作树':'未授权写入')+settingRow('请求模型',j.profile?.model||'本机默认')+settingRow('接口返回模型',j.usage?.model||'未报告')+(j.actor==='Api'&&j.extra_calls?settingRow('API 请求数',1+j.extra_calls):'')+(j.delivery?settingRow('会话',historyLabel({...j.delivery,stage:j.stage,edit:j.edit,lookup:j.lookup})):'')+(j.parent?settingRow('上级任务','#'+j.parent):'')+(j.cycle?settingRow('所属周期','#'+j.cycle):'')+settingRow('开始 / 结束',clock(j.started)+' / '+clock(j.ended))+(j.pid?settingRow('宿主进程 PID',j.pid):'')+(j.exit_code!=null?settingRow('退出码',j.exit_code):'')+(j.workspace?settingRow('隔离工作树',j.workspace):'')+settingRow('输入 / 输出 Token',(u.input??'—')+' / '+(u.output??'—'))+settingRow('缓存输入 / 推理 Token',(u.cached??'—')+' / '+(u.reasoning??'—'))+settingRow('已报告费用',u.usd!=null?'$'+u.usd:'待报告')+refsFor(j)+(j.output?'<h3>结果</h3><pre>'+esc(j.output)+'</pre>':'')+(j.changes?'<h3>修改范围</h3><pre>'+esc(j.changes)+'</pre>':'')+(j.error?'<h3>失败原因</h3><pre>'+esc(j.error)+'</pre>':'')+actions+'</div>';
+}
 async function updateJobLog(id){const j=db.state.jobs.find(j=>j.id===id);if(!j||!$('job-live'))return;$('job-live').innerHTML=liveInfo(j);try{
     const lines=demo?(j.output?[j.output]:[]):(await request('log/'+id)).events.slice(-22).map(v=>clock(v.time)+' '+v.stream+' · '+v.text);
     if(jobOpen===id&&$('job-log'))$('job-log').textContent=lines.join('\n')||'暂无执行事件';
@@ -152,10 +184,10 @@ document.addEventListener('click',async ev=>{
         if(b.hasAttribute('data-forum-status')){await loadForumAccount(true);return}
         if(b.hasAttribute('data-join-forum')){joinForumDialog();return}
         if(b.dataset.tidy||b.dataset.undoTidy){tidy(b.dataset.tidy||b.dataset.undoTidy,!!b.dataset.undoTidy);return}
-        if(b.hasAttribute('data-gemini-preset')){
+        if(b.hasAttribute('data-gemini-preset') || b.hasAttribute('data-luna-preset')){
             const endpoint='https://dsh.xiemaike.cc.cd/cpa/v1';
             if($('call-endpoint').value!==endpoint)$('call-key').value='';
-            $('call-model').value='gemini-4-neon-xhigh';$('call-endpoint').value=endpoint;$('call-protocol').value='chat';showEndpoint();return
+            $('call-model').value=b.hasAttribute('data-luna-preset')?'gpt-6-luna':'gemini-4-neon-xhigh';$('call-endpoint').value=endpoint;$('call-protocol').value='chat';showEndpoint();return
         }
         if(b.hasAttribute('data-room-example')){roomQuick();return}
         if(b.hasAttribute('data-room-switch')){await roomFilter(!hiddenView);return}

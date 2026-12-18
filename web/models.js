@@ -63,7 +63,7 @@ function editMember(id){
         '<details><summary>从 Codex 启动命令提取参数</summary><label>现有命令<textarea id="import-command" rows="2" placeholder="codex.cmd -c model_provider=&quot;agentrouter&quot; -m your-model-id -c model_reasoning_effort=&quot;max&quot;"></textarea></label>'+
         '<button type="button" class="outline" data-import-command>提取入口和模型参数</button><p class="copy" id="import-note">任务权限由只读或独立工作树模式决定。</p></details></div>'+
         '<div class="model-fields" data-for="Api">'+'<label>请求协议<select id="call-protocol">'+Object.entries(protocols).map(([k,[t]])=>'<option value="'+k+'">'+t+'</option>').join('')+'</select></label>'+
-        '<button class="outline" type="button" data-gemini-preset>填入 Gemini 4 Neon xhigh 网关</button><p class="copy">仅填入地址、模型与协议。密钥请单独输入或沿用同一服务已保存的凭据。</p>'+
+        '<button type="button" class="outline" data-luna-preset>填入 GPT-6 Luna 网关</button> <button class="outline" type="button" data-gemini-preset>填入 Gemini 4 Neon xhigh 网关</button><p class="copy">仅填入地址、模型与协议。密钥请单独输入或沿用同一服务已保存的凭据。</p>'+
         inputField('call-endpoint','API 基础 URL',p.endpoint,'placeholder="https://服务地址/v1"')+'<p id="wire-preview" class="copy"></p>'+
         inputField('call-key','API 密钥','','type="password" autocomplete="new-password" placeholder="'+(p.credential?'已保存，同一服务可沿用':'留空时使用匹配的本机凭据')+'"')+
         (p.credential?'<label class="check"><input type="checkbox" id="clear-key">清除已保存的密钥</label>':'')+'</div>'+
@@ -314,7 +314,7 @@ function roomSettings(){
         optionField('policy-plan','默认运行方式',scheduleNames,p.schedule)+
         '<p class="copy">按序并行会等待同号成员全部完成，再运行下一个数字。所有模式均受本机并发上限约束。</p>'+
         optionField('policy-permission','手动任务权限',permissionNames,p.permission)+
-        '<p class="copy">适用于会话任务、项目总览和运行控制。自动迭代的编辑权限请在「自动运行配置」中单独设置。</p>'+
+        '<p class="copy">适用于任务中心、会话任务、项目总览和运行控制。自动迭代的编辑权限请在「自动运行配置」中单独设置。</p>'+
         policyCheck('policy-network','允许会话与节点工作流联网检索',p.network!==false)+
         '<p class="copy">讨论和只读任务均可检索，与编辑权限独立。按需将公开检索词发给来源，并将摘录交给所选模型。模型接口、论坛页和自动探索另行配置。</p>'+
         policyCheck('policy-read','允许在只读任务中单次授权 API 读取项目文件',p.curlRead)+

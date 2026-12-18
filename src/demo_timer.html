@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>专注计时器</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0a1628;--ink:#f2fbff;--soft:#bbd4ea;--faint:#b4e8ff38;--glass:#11264473;--halo:#8ff6eb;--fill:#b2f6e7;--button:#073435;--panel:#112640}
+:root[data-theme=day]{color-scheme:light;--bg:#d5eaf7;--ink:#12304c;--soft:#304d64;--faint:#26445d38;--glass:#fff8;--halo:#137375;--fill:#114751;--button:#f3ffff;--panel:#f4fcff}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",Arial,"PingFang SC","Microsoft YaHei",sans-serif;isolation:isolate}
+#sky{position:fixed;inset:0;width:100%;height:100%;z-index:-1}
+button,input{font:inherit;color:inherit}
+button{border:1px solid var(--faint);background:var(--glass);border-radius:100px;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 17px;min-height:42px;cursor:pointer;transition:transform .18s,background-color .18s}
+button:hover{transform:translateY(-2px);background-color:var(--faint)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--halo);outline-offset:4px}
+button:active{transform:translateY(0)}
+svg{display:block;flex:none;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:clamp(18px,4vh,44px) clamp(20px,5vw,84px)}
+.brand{display:inline-flex;align-items:center;gap:12px;font-weight:650;letter-spacing:.18em;font-size:14px}
+.brand svg{width:38px;height:38px;color:var(--halo)}
+nav,.actions,.presets,.bottom{display:flex;align-items:center;justify-content:center;gap:12px}
+nav button{font-size:14px}
+#theme{width:42px;padding:0}
+[data-theme=night] #moon,[data-theme=day] #sun{display:none}
+main{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:clamp(28px,5svh,54px);padding:10px 0 28px}
+.orbit{position:relative;width:min(86vw,55svh,520px);min-width:min(300px,86vw);aspect-ratio:1;display:flex;flex-direction:column;align-items:center;justify-content:center;container-type:inline-size}
+.dial{position:absolute;inset:0;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 0 8px #b4f5ff28);pointer-events:none}
+.track{stroke:var(--faint);stroke-width:1.5}
+#progress{stroke:var(--halo);stroke-width:2.6}
+#tip{fill:var(--halo);stroke:none}
+#ticks{stroke:var(--faint);stroke-width:1.4}
+h1{font-size:clamp(18px,5.3cqw,27px);font-weight:500;letter-spacing:.09em;width:65%;overflow-wrap:anywhere;text-align:center;line-height:1.4;margin:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#clock{font:500 24cqw/1.3 Arial,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.055em;margin:.04em .05em .08em 0}
+#clock.long{font-size:21cqw}
+#state{color:var(--soft);font-size:clamp(13px,3.3cqw,18px);display:flex;align-items:center;gap:.6em;letter-spacing:.1em}
+#state::before{content:"";width:.5em;height:.5em;border-radius:50%;background:var(--halo)}
+.actions button,.bottom button{min-height:52px;font-weight:550;font-size:16px;padding:0 26px;backdrop-filter:blur(14px)}
+button.primary{background:var(--fill);color:var(--button);border-color:transparent;box-shadow:0 5px 28px #092c4e20}
+button.primary:hover{filter:brightness(1.08)}
+#toggle{min-width:158px}
+#pause,[data-running=true] #play{display:none}
+[data-running=true] #pause{display:block}
+footer{color:#d4e4f4;font-size:13px;text-shadow:0 1px 4px #18304480}
+.keys{display:flex;align-items:center;gap:10px}
+kbd{font:inherit;border:1px solid #d4e4f461;border-radius:5px;padding:1px 7px}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--faint);border-radius:26px;padding:28px;width:min(92vw,410px);box-shadow:0 25px 100px #0819295c}
+dialog::backdrop{background:#07183199;backdrop-filter:blur(8px)}
+h2{margin:0 0 14px;font-size:23px;font-weight:600}
+.presets{margin:20px 0;gap:8px}
+.presets button{padding:0;flex:1}
+label{font-size:14px;color:var(--soft);display:block}
+input{display:block;font-size:24px;width:100%;border:1px solid var(--faint);border-radius:14px;padding:10px 16px;background:var(--glass);margin:6px 0 12px}
+p{font-size:14px;color:var(--soft);margin-bottom:24px}
+.bottom button{flex:1}
+@media(max-width:620px){.brand{gap:6px;font-size:12px}.brand svg{width:30px;height:30px}nav{gap:8px}nav button{padding:0 12px}.keys{display:none}footer{justify-content:center}.actions button{padding:0 20px}.actions{gap:10px}#toggle{min-width:140px}}
+@media(max-height:610px){header,footer{padding-block:12px}main{gap:20px;padding-block:4px}.orbit{min-width:min(270px,85vw)}.actions button{min-height:44px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}button:hover{transform:none}}
+</style>
+</head>
+<body data-minutes="{{minutes}}">
+<canvas id="sky" aria-hidden="true"></canvas>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="12"/><ellipse cx="20" cy="20" rx="20" ry="6" transform="rotate(-35 20 20)"/><circle cx="29" cy="7" r="2" fill="currentColor"/></svg>
+    ORBIT
+  </div>
+  <nav aria-label="计时器设置">
+    <button id="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M10 2h4M18 7l2-2"/></svg>
+      <span id="duration"></span>
+    </button>
+    <button id="theme" aria-label="切换到日间主题">
+      <svg id="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg id="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a8 8 0 0 0 10 10Z"/></svg>
+    </button>
+  </nav>
+</header>
+<main>
+  <section class="orbit" aria-label="专注时间">
+    <svg class="dial" viewBox="0 0 400 400" aria-hidden="true">
+      <path id="ticks"/>
+      <circle class="track" cx="200" cy="200" r="197"/>
+      <circle id="progress" cx="200" cy="200" r="197" pathLength="1" stroke-dasharray="1" transform="rotate(-90 200 200)"/>
+      <circle id="tip" cx="200" cy="3" r="5"/>
+    </svg>
+    <h1>{{title}}</h1>
+    <div id="clock" role="timer" aria-label="剩余时间"></div>
+    <div id="state" role="status">准备就绪</div>
+  </section>
+  <div class="actions">
+    <button id="toggle" class="primary" aria-keyshortcuts="Space">
+      <svg id="play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>
+      <svg id="pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h3v14H6zM15 5h3v14h-3z" fill="currentColor"/></svg>
+      <span id="action">开始专注</span>
+    </button>
+    <button id="reset" aria-keyshortcuts="R">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>
+      重置
+    </button>
+  </div>
+</main>
+<footer>
+  <span id="count">本次已完成 0 轮</span>
+  <div class="keys"><kbd>空格</kbd>开始 / 暂停<kbd>R</kbd>重置</div>
+</footer>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <form id="form">
+    <h2 id="dialog-title">调整专注时长</h2>
+    <div class="presets">
+      <button type="button" data-time="15">15 分钟</button>
+      <button type="button" data-time="25">25 分钟</button>
+      <button type="button" data-time="45">45 分钟</button>
+    </div>
+    <label for="minutes">自定义时长（1–180 分钟）</label>
+    <input type="number" id="minutes" min="1" max="180" step="1" required>
+    <p>应用后将重置当前倒计时，已完成轮数保留。</p>
+    <div class="bottom">
+      <button type="button" id="cancel">取消</button>
+      <button type="submit" class="primary">应用</button>
+    </div>
+  </form>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const title = document.querySelector('h1').textContent;
+document.querySelector('h1').title = title;
+let minutes = Number(document.body.dataset.minutes) || 25;
+let remaining = minutes * 60000, deadline = 0, timer, rounds = 0;
+const dial = (angle, radius) => [200 + Math.sin(angle) * radius, 200 - Math.cos(angle) * radius].join(',');
+$('ticks').setAttribute('d', Array.from({length: 120}, (_, i) => {
+  const a = i * Math.PI / 60;
+  return 'M' + dial(a, 185) + 'L' + dial(a, i % 5 ? 181 : 175);
+}).join(' '));
+
+function paint() {
+  const seconds = Math.ceil(remaining / 1000);
+  const display = [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+  $('clock').textContent = display;
+  $('clock').classList.toggle('long', display.length > 5);
+  const elapsed = 1 - remaining / (minutes * 60000);
+  $('progress').setAttribute('stroke-dashoffset', elapsed);
+  $('tip').setAttribute('transform', 'rotate(' + (-360 * elapsed) + ' 200 200)');
+  document.title = display + ' · ' + title;
+}
+
+function state(message, action) {
+  $('toggle').dataset.running = Boolean(deadline);
+  $('action').textContent = action;
+  $('state').textContent = message;
+  paint();
+}
+
+function reset() {
+  clearInterval(timer);
+  deadline = 0;
+  remaining = minutes * 60000;
+  $('duration').textContent = minutes + ' 分钟';
+  $('settings').setAttribute('aria-label', '调整时长，当前 ' + minutes + ' 分钟');
+  state('准备就绪', '开始专注');
+}
+
+// Recalculate from the completion time so a hidden tab never loses seconds.
+function tick() {
+  if (!deadline) return;
+  remaining = Math.max(0, Math.min(minutes * 60000, deadline - Date.now()));
+  if (remaining) return paint();
+  deadline = 0;
+  clearInterval(timer);
+  $('count').textContent = '本次已完成 ' + (++rounds) + ' 轮';
+  state('本轮完成，休息一下', '再来一轮');
+}
+
+function toggle() {
+  if (deadline) {
+    tick();
+    if (!deadline) return;
+    deadline = 0;
+    clearInterval(timer);
+    state('已暂停', '继续专注');
+  } else {
+    if (!remaining) remaining = minutes * 60000;
+    deadline = Date.now() + remaining;
+    timer = setInterval(tick, 250);
+    state('专注中', '暂停');
+  }
+}
+
+$('reset').onclick = reset;
+$('toggle').onclick = toggle;
+$('settings').onclick = () => {
+  $('minutes').value = minutes;
+  $('dialog').showModal();
+  $('minutes').focus();
+  $('minutes').select();
+};
+$('cancel').onclick = () => $('dialog').close();
+document.querySelectorAll('[data-time]').forEach(button => {
+  button.onclick = () => { $('minutes').value = button.dataset.time; };
+});
+$('form').onsubmit = event => {
+  event.preventDefault();
+  minutes = $('minutes').valueAsNumber;
+  $('dialog').close();
+  reset();
+  $('toggle').focus();
+};
+document.addEventListener('keydown', event => {
+  if ($('dialog').open || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code !== 'Space' && event.code !== 'KeyR') return;
+  if (event.code === 'Space' && event.target.matches('button:focus-visible')) return;
+  event.preventDefault();
+  if (!event.repeat) event.code === 'Space' ? toggle() : reset();
+});
+document.addEventListener('visibilitychange', tick);
+reset();
+
+// Draw once per theme or size change. The illustration needs no network,
+// animation loop, font download or third-party images.
+function sky() {
+  const day = document.documentElement.dataset.theme === 'day';
+  const canvas = $('sky'), c = canvas.getContext('2d');
+  const w = canvas.clientWidth, h = canvas.clientHeight, s = Math.min(w, h);
+  const ratio = Math.min(2, devicePixelRatio || 1);
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  c.scale(ratio, ratio);
+  let seed = 72;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const sky = c.createLinearGradient(0, 0, 0, h);
+  const colors = day ? ['#a3d7f4','#dcf2f8','#ffe2bf','#fdba90'] : ['#070e24','#102041','#275079','#7871a1'];
+  [0, .43, .75, 1].forEach((stop, i) => sky.addColorStop(stop, colors[i]));
+  c.fillStyle = sky;
+  c.fillRect(0, 0, w, h);
+  function glow(x, y, radius, color) {
+    const gradient = c.createRadialGradient(x, y, 0, x, y, radius);
+    gradient.addColorStop(0, color);
+    gradient.addColorStop(1, 'transparent');
+    c.fillStyle = gradient;
+    c.fillRect(x-radius, y-radius, 2*radius, 2*radius);
+  }
+  function disk(x, y, r, color) {
+    c.fillStyle = color;
+    c.beginPath(); c.arc(x,y,r,0,Math.PI*2); c.fill();
+  }
+  if (!day) {
+    glow(w*.88, h*.52, w*.55, '#5774c886');
+    glow(w*.03, h*.65, w*.45, '#26afb248');
+    for (let i = 0; i < Math.min(900, w*h/1200); i++) {
+      const x = random()*w, y = random()*h*.83, r = random()**4 + .25;
+      disk(x, y, r, 'rgba(216,244,255,' + (random()*.7+.16) + ')');
+      if (r > 1.15) glow(x, y, 5, '#c0eeff58');
+    }
+  }
+  const x = w*.8, y = h*.255, radius = s*.048;
+  if (w > .95*h) {
+    glow(x, y, radius*5, day ? '#ffeed4' : '#c2eeff3f');
+    disk(x, y, radius, day ? '#fffbde' : '#d6e8f8');
+    if (!day) {
+      c.save();
+      c.beginPath(); c.arc(x,y,radius,0,Math.PI*2); c.clip();
+      for (let i = 0; i < 40; i++) disk(x+(random()-.5)*radius*2, y+(random()-.5)*radius*2, radius*random()*.18, '#5798c414');
+      c.restore();
+    }
+  }
+  const ridges = day ? ['#91bcc4','#6294a8','#446f8a','#284b68','#173148'] : ['#314875','#203962','#142c50','#10223d','#08162c'];
+  ridges.forEach((color, i) => {
+    const phase = random()*7;
+    const ridge = t => {
+      const valley = 1 - Math.abs(1 - 2*t);
+      return h*(.66 + .066*i + .12*valley)
+        + s*(.04*Math.sin(t*14+phase) + .023*Math.sin(t*31-phase) + .009*Math.sin(t*95+phase));
+    };
+    c.fillStyle = color;
+    c.beginPath(); c.moveTo(0,h);
+    for (let px = 0; px <= w; px++) c.lineTo(px, ridge(px/w) + random()*1.8);
+    c.lineTo(w,h); c.fill();
+    if (i < 2) return;
+    for (let px = 0; px < w; px += 2 + random()*4) {
+      const base = ridge(px/w)+3, height = s*(.005 + random()*.005*i*i);
+      c.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const half = height*(.07 + k*.021), top = base - height + k*height*.2;
+        c.moveTo(px,top); c.lineTo(px-half,top+height*.42); c.lineTo(px+half,top+height*.42); c.closePath();
+      }
+      c.fill();
+    }
+  });
+}
+$('theme').onclick = () => {
+  const next = document.documentElement.dataset.theme === 'night' ? 'day' : 'night';
+  document.documentElement.dataset.theme = next;
+  $('theme').setAttribute('aria-label', next === 'day' ? '切换到夜间主题' : '切换到日间主题');
+  sky();
+};
+let redraw;
+window.addEventListener('resize', () => { cancelAnimationFrame(redraw); redraw = requestAnimationFrame(sky); });
+sky();
+</script>
+</body>
+</html>

@@ -1,4 +1,5 @@
 @echo off
+rem Developer build helper. Launch the prebuilt Windows program using Start.bat.
 setlocal EnableExtensions DisableDelayedExpansion
 set "evoTarget=x86_64-pc-windows-gnu"
 set "evoToolchain=stable-%evoTarget%"

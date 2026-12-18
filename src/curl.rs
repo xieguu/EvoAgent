@@ -54,7 +54,7 @@ async fn exchange(
         ));
     }
     let mut cmd = tokio::process::Command::new(binary);
-    cmd.args([
+    cmd.env_remove("EVO_IMAGE_API_KEY").args([
         "--disable",
         "--silent",
         "--show-error",

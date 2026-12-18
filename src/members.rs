@@ -94,7 +94,7 @@ pub fn restore_folders(app:&App) {
     for m in &snapshot.team {
         let result=(||->Result<()> {
             let dir=sync_member(&app.root,m,None)?;
-            for j in snapshot.jobs.iter().filter(|j|j.member_id==m.id && j.ended.is_some()) {
+            for j in snapshot.jobs.iter().filter(|j|j.member_id==m.id && j.ended.is_some() && !crate::studio::managed(j)) {
                 if !dir.join(format!("task-{}.json",j.id)).is_file() { write_job(&dir,j)?; }
             }
             Ok(())

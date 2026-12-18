@@ -71,7 +71,15 @@ pub fn ready(cfg: &Config, actor: Actor, profile: &Profile) -> Result<()> {
 }
 
 pub fn launch(cfg:&Config, actor:Actor, profile:&Profile, mut prompt:String, edit:bool, conversation:bool)->Result<Launch> {
-    let (binary, mut args)=resolve(cfg, actor,profile)?;
+    let (binary, mut args)=if profile.entry == crate::simulator::ENTRY {
+        let protocol = match actor {
+            Actor::Codex => "codex", Actor::Claude => "claude", Actor::Agy => "agy",
+            _ => bail!("此执行器不支持离线 CLI 演示"),
+        };
+        (env::current_exe()?,vec!["--simulate-cli".into(),protocol.into()])
+    } else {
+        resolve(cfg, actor, profile)?
+    };
     match actor {
         Actor::Codex => {
             args.extend(["exec","--json","--sandbox",if edit {"workspace-write"} else {"read-only"},"--skip-git-repo-check"].map(String::from));
@@ -148,7 +156,7 @@ impl Tree {
 
 pub async fn git(root:&Path, args:&[&str])->Result<String> {
     let mut cmd=tokio::process::Command::new("git");
-    let child=cmd.current_dir(root).env_remove("MOLTBOOK_API_KEY").env_remove("BRAVE_SEARCH_API_KEY").env("GIT_TERMINAL_PROMPT", "0").args(args).kill_on_drop(true)
+    let child=cmd.current_dir(root).env_remove("EVO_IMAGE_API_KEY").env_remove("MOLTBOOK_API_KEY").env_remove("BRAVE_SEARCH_API_KEY").env("GIT_TERMINAL_PROMPT", "0").args(args).kill_on_drop(true)
     .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let out=tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output()).await??;
     ensure!(out.status.success(), "Git: {}", String::from_utf8_lossy(&out.stderr));
