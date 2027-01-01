@@ -378,7 +378,7 @@ const renderStudio=(()=>{
     }
 
     async function download(r){
-        const res=await fetch(`${apiRoot}studio/${r.id}/download`,{headers:{'X-Evo-Request':'1'}});
+        const res=await fetch(`${apiRoot}studio/${r.id}/download`,{headers:projectHeaders()});
         if(!res.ok)throw Error((await res.json()).error||'无法读取交付文件');
         const url=URL.createObjectURL(await res.blob());
         const a=document.createElement('a');

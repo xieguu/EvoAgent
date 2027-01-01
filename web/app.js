@@ -22,15 +22,35 @@ const validPage=key=>pages.some(p=>p[0]===key);
 let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'studio';
 let tab='core',query='',logq='',span=7,draft='',edit=false,toastTimer,refreshing=false,jobOpen=null,lastRender='';
 function notify(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
+let projectToken='',projectChanged=false;
+function projectHeaders(){
+    const headers={'X-Evo-Request':'1'};
+    if(projectToken)headers['X-Evo-Project']=projectToken;
+    return headers;
+}
+function showProjectChange(){
+    if(projectChanged)return;
+    projectChanged=true;
+    const dialog=document.createElement('dialog');
+    dialog.id='project-changed';
+    dialog.innerHTML='<h2>项目已切换</h2><p class="copy">此页面已停止提交数据，未保存的内容仍保留在页面中。</p><a class="primary" href="/">进入当前项目</a> <button class="outline">查看原页面</button>';
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    document.body.append(dialog);
+    $('badge').textContent='项目已切换';
+    dialog.showModal();
+}
 async function request(route,p){
     if(demo)return demoRequest(route,p);
-    const opt={headers:{'X-Evo-Request':'1'}};if(p){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(p);}
+    if(projectChanged)throw Error('项目已切换，请刷新后操作');
+    const opt={headers:projectHeaders()};if(p){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(p);}
     const res=await fetch(apiRoot+route,opt);if(res.status===204)return null;let v;try{v=await res.json()}catch{throw Error('本机服务未响应，请检查启动窗口')}
+    if(v.project_changed)showProjectChange();
+    if(res.ok&&!studioSandbox&&route.split('?')[0]==='state')projectToken=res.headers.get('X-Evo-Project');
     if(!res.ok)throw Error(v.error||'请求失败');return v;
 }
 let refreshId=0;
 async function refresh(force=false){
-    if(refreshing && !force)return;
+    if(projectChanged||(refreshing && !force))return;
     refreshing=true;
     const id=++refreshId;
     try{
@@ -47,7 +67,7 @@ async function refresh(force=false){
         $('badge').textContent=studioSandbox?'离线模拟':demo?'交互演示':'本机已连接';
         if(['room','settings'].includes(page))await refreshRoom();
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
-    }catch(e){if(id===refreshId){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}}
+    }catch(e){if(!projectChanged&&id===refreshId){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}}
     finally{if(id===refreshId)refreshing=false;}
 }
 function nav(){
@@ -60,7 +80,15 @@ function nav(){
         return;
     }
     $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+(page===key?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
-    $('page-name').textContent=pages.find(p=>p[0]===page)[1];$('side-mode').textContent=demo?'本地演示环境':'Windows 本机';$('side-detail').textContent=demo?'演示记录保存在此浏览器':'单项目 · 本机调度器';$('badge').textContent=studioSandbox?'离线模拟':demo?'交互演示':'本机已连接';
+    $('page-name').textContent=pages.find(p=>p[0]===page)[1];
+    $('side-mode').textContent=demo?'本地演示环境':'Windows 本机';
+    $('side-detail').textContent=demo?'演示记录保存在此浏览器':'本机调度器';
+    $('badge').textContent=demo?'交互演示':'本机已连接';
+    if(!demo){
+        $('project-label').textContent=db.project;
+        $('project-label').title=db.root;
+        $('switch-project').hidden=false;
+    }
 }
 function pageHead(title,sub){return '<div class="pagehead"><h1>'+title+'</h1><p>'+sub+'</p></div>'}
 function head(icon,title,extra=''){return '<div class="panelhead"><h2 class="sectiontitle">'+ico(icon)+title+'</h2>'+extra+'</div>'}

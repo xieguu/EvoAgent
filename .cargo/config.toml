@@ -1,0 +1,3 @@
+# The bundled GNU linker can omit Windows imports required by EvoAgent.
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld"

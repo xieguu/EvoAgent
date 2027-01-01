@@ -688,10 +688,16 @@ async fn execute(app:&App, job:&Job)->Result<Outcome> {
             }
         }}
 }
-pub async fn scheduler(app:App) {
+pub async fn scheduler(app:App, dispatch:std::sync::Arc<tokio::sync::Mutex<()>>) {
     let mut workers = JoinSet::new();
     loop {
-        match tick(&app) {
+        // A switch holds this gate from the idle check until the old
+        // scheduler exits. No new job can start between those two events.
+        let next = {
+            let _permit = dispatch.lock().await;
+            tick(&app)
+        };
+        match next {
             Ok(Some(job)) => {
                 let app = app.clone();
                 workers.spawn(async move {

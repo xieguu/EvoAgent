@@ -976,7 +976,7 @@ pub async fn command(
         Ok(())
     })?;
     if op == "order" {
-        crate::members::sync_order(&app);
+        crate::members::sync_order(&app)?;
     }
     crate::ack()
 }

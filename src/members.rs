@@ -5,6 +5,10 @@ use serde::Deserialize;
 use serde_json::{json,Value};
 use std::{fs,io::Write,path::{Path,PathBuf}};
 
+pub(crate) mod session;
+#[cfg(test)]
+mod tests;
+
 #[derive(Deserialize)]
 pub struct Input {
     id:Option<String>, name:String, engine:Option<Actor>, position:Option<String>, stage:Option<u16>,
@@ -13,7 +17,7 @@ pub struct Input {
 #[derive(Deserialize)]
 pub struct TestInput { id:String }
 
-fn is_link(meta:&fs::Metadata)->bool {
+pub(crate) fn is_link(meta:&fs::Metadata)->bool {
     #[cfg(windows)] {use std::os::windows::fs::MetadataExt; meta.file_attributes() & 0x400 != 0}
     #[cfg(not(windows))] {meta.file_type().is_symlink()}
 }
@@ -37,7 +41,7 @@ fn owned(root:&Path,m:&Member)->Result<Option<PathBuf>> {
     ensure!(valid,"同名目录已存在且不属于该成员：{}",dir.display());
     Ok(Some(dir))
 }
-fn write_json(dir:&Path,name:&str,doc:Value)->Result<()> {
+pub(crate) fn write_json(dir:&Path,name:&str,doc:Value)->Result<()> {
     let mut tmp=tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut tmp,&doc)?;writeln!(tmp)?;tmp.as_file().sync_all()?;
     tmp.persist(dir.join(name))?;Ok(())
@@ -83,17 +87,20 @@ fn write_job(dir:&Path,j:&Job)->Result<()> {
 }
 pub fn archive(app:&App,id:u64)->Result<()> {
     let _guard=app.folder_lock.lock().unwrap();
+    let root=session::current(app)?;
     let s=app.state.lock().unwrap();
     let j=s.get(id)?;
     let m=s.team.iter().find(|m|m.id==j.member_id).context("成员不存在")?;
-    let dir=owned(&app.root,m)?.context("成员目录不存在")?;
+    let dir=owned(&root,m)?.context("成员目录不存在")?;
     write_job(&dir,j)
 }
-pub fn restore_folders(app:&App) {
+pub fn restore_folders(app:&App)->Result<()> {
+    let _guard=app.folder_lock.lock().unwrap();
+    let root=session::current(app)?;
     let snapshot=app.snapshot();
     for m in &snapshot.team {
         let result=(||->Result<()> {
-            let dir=sync_member(&app.root,m,None)?;
+            let dir=sync_member(&root,m,None)?;
             for j in snapshot.jobs.iter().filter(|j|j.member_id==m.id && j.ended.is_some() && !crate::studio::managed(j)) {
                 if !dir.join(format!("task-{}.json",j.id)).is_file() { write_job(&dir,j)?; }
             }
@@ -101,9 +108,11 @@ pub fn restore_folders(app:&App) {
         })();
         if let Err(e)=result { let _=app.change(|s|{s.event(format!("成员目录 @{}：{e:#}",m.name));Ok(())}); }
     }
+    Ok(())
 }
 pub async fn save(Shared(app):Shared<App>,Json(req):Json<Input>)->Reply {
     let _guard=app.folder_lock.lock().unwrap();
+    let root=session::current(&app)?;
     let (m,old)=app.change_key(|s,key|{
         let id=req.id.clone().unwrap_or_else(||format!("member-{}",s.id()));
         let old=s.team.iter().find(|m|m.id==id).cloned();
@@ -135,12 +144,12 @@ pub async fn save(Shared(app):Shared<App>,Json(req):Json<Input>)->Reply {
             let reference=s.id();profile.credential=Some(reference);*key=Some((reference,token.to_owned()));
         }
         let m=Member{id:id.clone(),name:name.into(),position:title.into(),stage,engine:actor,profile};
-        owned(&app.root,&m)?;
-        if let Some(old)=old.as_ref().filter(|p|p.name!=m.name) {owned(&app.root,old)?;}
+        owned(&root,&m)?;
+        if let Some(old)=old.as_ref().filter(|p|p.name!=m.name) {owned(&root,old)?;}
         if let Some(item)=s.team.iter_mut().find(|m|m.id==id) {*item=m.clone();} else {s.team.push(m.clone());}
         s.event(format!("已保存 @{name} 的职位和调用设置")); Ok((m,old))
     })?;
-    let warning=sync_member(&app.root,&m,old.as_ref()).err().map(|e|format!("成员设置已保存，目录同步失败：{e:#}"));
+    let warning=sync_member(&root,&m,old.as_ref()).err().map(|e|format!("成员设置已保存，目录同步失败：{e:#}"));
     if let Some(msg)=&warning {app.change(|s|{s.event(msg);Ok(())})?;}
     Ok(Json(json!({"ok":true,"id":m.id,"folder_warning":warning})))
 }
@@ -154,12 +163,14 @@ pub async fn probe(Shared(app):Shared<App>, Json(input):Json<TestInput>)->Reply 
     Ok(Json(json!({"id":id})))
 }
 
-pub fn sync_order(app:&App){
+pub fn sync_order(app:&App)->Result<()> {
     let _guard=app.folder_lock.lock().unwrap();
+    let root=session::current(app)?;
     let team=app.state.lock().unwrap().team.clone();
     for m in team{
-        if let Err(error)=sync_member(&app.root,&m,None){
+        if let Err(error)=sync_member(&root,&m,None){
             let _=app.change(|s|{s.event(format!("顺序已保存，@{} 目录同步失败：{error}",m.name));Ok(())});
         }
     }
+    Ok(())
 }

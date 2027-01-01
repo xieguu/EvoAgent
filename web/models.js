@@ -4,15 +4,20 @@ function inputField(id,title,value='',attrs=''){
 }
 function settingsPage(){
     const c=db.settings;
+    const displayPath=value=>value.replace(/^\\\\\?\\UNC\\/i,'\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i,'');
     const members=orderedTeam(db.state.team).map(m=>'<div class="setting member-setting"><div><strong>'+esc(mention(m.name))+
         '</strong><div class="meta">'+esc(memberInfo(m))+' · '+esc(label[m.engine])+' · '+esc(effectiveMethod(m.engine,m.profile).model||'CLI 默认模型')+
         '</div></div><div class="actions"><button class="outline" data-rename="'+esc(m.id)+'">编辑成员</button>'+
         '<button class="outline" data-probe="'+esc(m.id)+'">测试响应</button></div></div>').join('');
     return pageHead('系统设置','配置团队、会话权限和本机自动化。')+
         '<div class="pagegrid">'+systemPanel()+themePanel()+policyPanel()+'<section class="panel wide">'+head('team','团队成员','<button class="outline" data-add>添加成员</button>')+members+
-        '<p class="copy">执行顺序按数字从小到大排列，按序并行时同号成员一起运行。成员配置和任务结果保存在项目目录中的 @成员名 文件夹。</p></section>'+
-        '<section class="panel">'+head('settings','本机配置','<button class="outline" data-config>编辑配置</button>')+
-        settingRow('程序版本',db.version)+settingRow('项目目录',db.root)+settingRow('并发上限',c.daily_reported_usd_limit?'1（费用逐项结算）':c.max_parallel_tasks)+
+        '<p class="copy">执行顺序按数字从小到大排列，按序并行时同号成员一起运行。成员配置和任务记录按 @成员名 分别保存在助手文件目录中。</p></section>'+
+        '<section class="panel local-config">'+head('settings','本机配置','<button class="outline" data-config>编辑配置</button>')+
+        settingRow('程序版本',db.version)+settingRow('目标项目目录',displayPath(db.root))+
+        (db.session_dir?settingRow('助手文件目录',displayPath(db.session_dir)):'')+
+        (db.config_file?settingRow('项目配置文件',displayPath(db.config_file)):'')+
+        (db.database_file?settingRow('项目数据库',displayPath(db.database_file)):'')+
+        settingRow('并发上限',c.daily_reported_usd_limit?'1（费用逐项结算）':c.max_parallel_tasks)+
         settingRow('单项超时',c.timeout+' 秒')+'</section><section class="panel">'+head('cycle','自动运行配置','<button class="outline" data-config>编辑配置</button>')+
         '<div class="setting"><strong>'+(db.state.auto?'自动循环已开启':'自动循环已关闭')+'</strong>'+btn(db.state.auto?'auto_off':'auto_on')+'</div>'+
         settingRow('周期内编辑',c.cycle_edits?'允许编辑独立工作树':'只读')+scheduleRow()+settingRow('迭代目标',c.iteration_goal||'待设置')+settingRow('探索关键词',c.research_query||'待设置')+

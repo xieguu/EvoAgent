@@ -295,7 +295,8 @@ impl State {
     }
 }
 pub(crate) const TABLE:TableDefinition<&str, &[u8]>=TableDefinition::new("evo_v1");
-#[derive(Clone)] pub struct App {pub sandbox:bool, pub defaults:Arc<crate::defaults::Defaults>, pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
+enum Storage { External, Session, Sandbox }
+#[derive(Clone)] pub struct App {pub sandbox:bool, pub managed:bool, pub defaults:Arc<crate::defaults::Defaults>, pub live:Arc<std::sync::RwLock<Arc<Config>>>, pub config_path:PathBuf, pub config_lock:Arc<Mutex<()>>, pub folder_lock:Arc<Mutex<()>>, pub state:Arc<Mutex<State>>, pub(crate) db:Arc<Database>, pub data:PathBuf, pub root:PathBuf, pub http:reqwest::Client}
 impl App {
     pub fn open(cfg:Config, data:PathBuf, config_path:PathBuf)->Result<Self> {
         Self::open_with_config(cfg, data, config_path, || Ok(()))
@@ -303,7 +304,16 @@ impl App {
 
     pub fn open_with_config(cfg: Config, data: PathBuf, config_path: PathBuf,
             save_config: impl FnOnce() -> Result<()>) -> Result<Self> {
-        Self::open_inner(cfg,data,config_path,false,save_config)
+        Self::open_inner(cfg,data,config_path,Storage::External,save_config)
+    }
+
+    pub fn open_session(cfg: Config, data: PathBuf, save_config: impl FnOnce() -> Result<()>) -> Result<Self> {
+        Self::open_inner(cfg,data.clone(),data.join("config.json"),Storage::Session,save_config)
+    }
+
+    pub fn session_dir(&self) -> PathBuf {
+        if self.managed { self.data.clone() }
+        else { crate::members::session::path(&self.config_path, &self.config().project_name) }
     }
 
     pub fn open_sandbox(data:PathBuf)->Result<Self>{
@@ -312,19 +322,33 @@ impl App {
         let mut cfg:Config=serde_json::from_str(include_str!("../config.example.json"))?;
         cfg.project_root=root.to_string_lossy().into_owned();
         cfg.project_name="离线体验空间".into();
-        Self::open_inner(cfg,data.join("data"),PathBuf::new(),true,|| Ok(()))
+        Self::open_inner(cfg,data.join("data"),PathBuf::new(),Storage::Sandbox,|| Ok(()))
     }
 
-    fn open_inner(cfg:Config,data:PathBuf,config_path:PathBuf,sandbox:bool,
+    fn open_inner(cfg:Config,data:PathBuf,config_path:PathBuf,storage:Storage,
         save_config:impl FnOnce()->Result<()>) -> Result<Self>{
+        let sandbox=matches!(storage,Storage::Sandbox);
+        let managed=matches!(storage,Storage::Session);
         ensure!((1..=32).contains(&cfg.max_parallel_tasks), "max_parallel_tasks 须为 1–32 的整数");
         ensure!(!cfg.project_root.trim().is_empty(), "请先设置项目目录");
         let root=Path::new(&cfg.project_root).canonicalize().context("项目目录不存在")?;
         ensure!(root.is_dir(), "项目路径不是目录");
         ensure!(cfg.daily_reported_usd_limit.is_none_or(|v|v.is_finite() && v>0.0), "每日美元阈值应为正值或 null");
-        std::fs::create_dir_all(data.join("logs"))?;
+        // Check the existing ancestor first so a rejected setup cannot leave
+        // data/logs in the target, even when the data directory is new.
+        let data=std::path::absolute(data)?;
+        if managed {
+            crate::members::session::verify(&data, &root)?;
+            if data.join("logs").try_exists()? {
+                crate::members::session::directory(&data.join("logs"))?;
+            }
+        }
+        let parent=data.ancestors().find(|path|path.exists()).context("无法访问运行数据目录")?;
+        ensure!(!parent.canonicalize()?.starts_with(&root), "运行数据目录必须位于目标项目外，请设置 EVO_DATA_DIR");
+        std::fs::create_dir_all(&data)?;
         let data=data.canonicalize()?;
         ensure!(!data.starts_with(&root), "运行数据目录必须位于目标项目外，请设置 EVO_DATA_DIR");
+        std::fs::create_dir_all(data.join("logs"))?;
         let db=Database::create(data.join("state.redb"))?;
         let tx=db.begin_write()?;
         let mut state:State;
@@ -334,7 +358,7 @@ impl App {
             let recorded=table.get("root")?.map(|v|v.value().to_vec());
             let path=root.to_string_lossy();
             if let Some(previous)=recorded {
-                ensure!(previous==path.as_bytes(), "该数据目录已绑定其他项目");
+                ensure!(previous==path.as_bytes(), "数据库 {} 属于其他项目，已停止打开以保护原有记录",data.join("state.redb").display());
             }else {
                 table.insert("root", path.as_bytes())?;
             }
@@ -363,10 +387,13 @@ impl App {
             table.insert("state", serde_json::to_vec(&state)?.as_slice())?;
         }
         // An invalid project or a failed config write must leave the existing DB binding intact.
+        if matches!(storage,Storage::External) {
+            crate::members::session::prepare(&config_path, &cfg.project_name, &root)?;
+        }
         save_config()?;
         tx.commit()?;
         Ok(Self {
-            sandbox,defaults,live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
+            sandbox,managed,defaults,live:Arc::new(std::sync::RwLock::new(Arc::new(cfg))), config_path, config_lock:Arc::default(), folder_lock:Arc::default(),
             state:Arc::new(Mutex::new(state)),
             db:Arc::new(db),
             root,

@@ -12,13 +12,18 @@
 <body class="setup-page">
     <main class="panel setup-panel">
         <header class="projecthead"><span class="landscape" aria-hidden="true"></span><div><h1>打开项目</h1><p>EvoAgent 本机控制台</p></div></header>
+        <p id="setup-notice" class="copy" role="status"></p>
+        <section id="saved-projects" hidden>
+            <h2>已有项目</h2>
+            <div id="project-list"></div>
+        </section>
         <form id="setup-form" class="inputs">
             <label for="project-root">项目文件夹的完整路径</label>
             <input type="text" id="project-root" list="known-projects" required autofocus placeholder="D:\Projects\我的项目" aria-describedby="root-hint setup-error">
             <datalist id="known-projects"></datalist>
-            <p id="root-hint" class="copy">在文件资源管理器中打开要交给成员处理的文件夹，复制地址栏中的路径。下次启动会直接打开这个项目。</p>
+            <p id="root-hint" class="copy">配置、聊天记录和助手文件分别保存在 EvoAgent 的 session/项目名称/ 下。下次启动会打开上次使用的项目。</p>
             <p id="setup-error" role="alert" class="error"></p>
-            <button class="primary" type="submit">进入控制台</button>
+            <button class="primary" type="submit" disabled>进入控制台</button>
         </form>
         <section class="st-try">
             <div><h2>先试一次团队协作</h2><p class="copy">用模拟成员制作一个可下载的计时器，无需项目或密钥。</p></div>

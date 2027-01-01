@@ -21,6 +21,29 @@
 .setup-panel .copy{line-height:1.65}
 .setup-panel .error:empty{display:none}
 .setup-panel .primary{justify-self:start;margin-top:6px}
+#setup-notice:not(:empty){margin:0 0 20px;white-space:pre-line;overflow-wrap:anywhere}
+#saved-projects{margin:0 0 24px}
+#saved-projects h2{font-size:15px;margin-bottom:10px}
+#project-list{display:grid;gap:8px;max-height:280px;overflow:auto}
+.saved-project{display:flex;align-items:center;gap:12px;justify-content:space-between;border:1px solid var(--line);padding:12px 14px;border-radius:12px}
+.saved-project[aria-current]{background:var(--switch)}
+.saved-project>div{min-width:0;overflow-wrap:anywhere}
+.saved-project strong{font-size:15px;display:block}
+.saved-project strong span{display:inline-block;color:var(--aqua);font-size:12px;margin-left:7px;white-space:nowrap}
+.saved-project small{display:block;color:var(--muted);margin-top:4px;user-select:text;line-height:1.5}
+.saved-project button{white-space:nowrap;flex-shrink:0}
+#project-label{max-width:min(24vw,300px);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#switch-project{color:var(--blue);white-space:nowrap;font-size:14px;font-weight:550;text-decoration:none;padding:7px 3px}
+#switch-project:hover{text-decoration:underline}
+#project-changed{padding:26px;max-width:min(410px,92vw)}
+#project-changed p{margin:14px 0 22px;line-height:1.6}
+#project-changed a{display:inline-block;text-decoration:none}
+@media(max-width:740px){.bar:has(#switch-project:not([hidden])) #badge{display:none}}
+@media(max-width:460px){
+    #project-list{max-height:420px}
+    .saved-project{flex-direction:column;align-items:stretch;gap:8px}
+    .saved-project button{align-self:flex-start}
+}
 
 .model-fields{display:grid;gap:10px}.inputs [hidden]{display:none!important}.inputs details textarea{margin-top:8px}.inputs details summary{cursor:pointer}.probe-result{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12rem;overflow:auto;color:var(--ink)}.member-setting .actions{flex-wrap:wrap}.inputs .check input{width:auto}
 
@@ -126,3 +149,5 @@
     #room-pane .room-work {margin-top:11px;padding:9px 0 12px}
     #room-pane .room-members-title {margin-top:15px}
 }
+.local-config .setting strong {flex-shrink:0}
+.local-config .setting small {min-width:0;overflow-wrap:anywhere;user-select:text}

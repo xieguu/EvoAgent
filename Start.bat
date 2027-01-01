@@ -35,23 +35,9 @@ exit /b 2
 
 :launch
 pushd "%~dp0" || exit /b 1
-set "evoService=runtime\win-x64\evoagent.exe"
-if /i "%PROCESSOR_ARCHITECTURE%"=="x86" if not defined PROCESSOR_ARCHITEW6432 (
-    echo This release requires 64-bit Windows.
-    popd
-    if defined pauseOnError pause
-    exit /b 1
-)
-if not exist "%evoService%" (
-    echo The EvoAgent service is missing. Extract the complete ZIP and try again.
-    popd
-    if defined pauseOnError pause
-    exit /b 1
-)
-echo EvoAgent 0.11.0 - Windows x64
-echo Offline demo: http://127.0.0.1:47832/demo
+echo EvoAgent - http://127.0.0.1:47832/
 echo Keep this window open while using EvoAgent.
-"%evoService%" --launch
+cargo run --locked -- --launch
 set "result=%errorlevel%"
 popd
 if not "%result%"=="0" if defined pauseOnError pause

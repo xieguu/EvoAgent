@@ -2,7 +2,7 @@
 //! live in their adapters. A prompt never confers permissions.
 use crate::model::{clip, Job, State};
 
-pub const VERSION: &str = "0.11.0/1";
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/1");
 
 pub fn coordinator(job: &Job, roster: &str) -> String {
     let mode=match job.role.as_str(){

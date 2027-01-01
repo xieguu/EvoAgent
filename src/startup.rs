@@ -6,9 +6,32 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod projects;
+pub use projects::Catalog;
+
 fn parse_config(text: &str, file: &Path) -> Result<Config> {
     serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .with_context(|| format!("请检查 {} 的 JSON 格式和配置项", file.display()))
+}
+
+fn new_config(root: &Path) -> Result<Config> {
+    ensure!(root.is_absolute() && root.is_dir(), "请填写已存在的项目目录的完整路径");
+    let template = Path::new("config.example.json");
+    let text = fs::read_to_string(template).context("无法读取项目根目录的 config.example.json")?;
+    let mut cfg = parse_config(&text, template)?;
+    cfg.project_root = root.to_str().context("项目路径需要有效的 Unicode 字符")?.to_owned();
+    cfg.project_name = root.file_name().context("请选择具体的项目文件夹")?.to_string_lossy().into_owned();
+    Ok(cfg)
+}
+
+fn create_config(file: &Path, contents: &[u8]) -> Result<()> {
+    let dir = file.parent().context("配置文件目录不存在")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).context("无法在配置文件目录中写入")?;
+    tmp.write_all(contents)?;
+    writeln!(tmp)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(file).with_context(|| format!("无法创建 {}", file.display()))?;
+    Ok(())
 }
 
 pub fn open_project(file: &Path, data: PathBuf, requested_root: Option<&Path>) -> Result<App> {
@@ -25,23 +48,10 @@ pub fn open_project(file: &Path, data: PathBuf, requested_root: Option<&Path>) -
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let root = requested_root.context("请在启动网页中填写项目目录")?;
-            ensure!(root.is_absolute() && root.is_dir(), "请填写已存在的项目目录的完整路径");
-            let template = Path::new("config.example.json");
-            let text = fs::read_to_string(template).context("无法读取 config.example.json，请完整解压项目包")?;
-            let mut cfg = parse_config(&text, template)?;
-            cfg.project_root = root.to_str().context("项目路径需要有效的 Unicode 字符")?.to_owned();
-            cfg.project_name = root.file_name().unwrap_or(root.as_os_str()).to_string_lossy().into_owned();
-
+            let cfg = new_config(root)?;
             let file = std::path::absolute(file)?;
-            let dir = file.parent().context("配置文件目录不存在")?;
-            let mut tmp = tempfile::NamedTempFile::new_in(dir).context("无法在配置文件目录中写入")?;
-            serde_json::to_writer_pretty(&mut tmp, &cfg)?;
-            writeln!(tmp)?;
-            tmp.as_file().sync_all()?;
-            App::open_with_config(cfg, data, file.clone(), || {
-                tmp.persist_noclobber(&file).with_context(|| format!("无法创建 {}", file.display()))?;
-                Ok(())
-            })
+            let contents = serde_json::to_vec_pretty(&cfg)?;
+            App::open_with_config(cfg, data, file.clone(), || create_config(&file, &contents))
         }
         Err(e) => Err(e).with_context(|| format!("无法读取 {}", file.display())),
     }
@@ -60,6 +70,19 @@ pub fn open_browser() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_local_state_inside_the_target_before_creating_any_folders() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("project");
+        fs::create_dir(&target)?;
+        let config = dir.path().join("config.json");
+        assert!(open_project(&config, target.join("nested/data"), Some(&target)).is_err());
+        assert!(open_project(&target.join("config.json"), dir.path().join("data"), Some(&target)).is_err());
+        assert_eq!(fs::read_dir(&target)?.count(), 0);
+        assert!(!config.exists());
+        Ok(())
+    }
 
     #[test]
     fn first_launch_creates_config_and_restart_preserves_it() -> Result<()> {

@@ -19,6 +19,8 @@ mod settings;
 mod moltbook;
 mod schedule;
 mod startup;
+mod host;
+use host::WebHost;
 mod model;
 mod process;
 
@@ -36,8 +38,7 @@ use axum::{extract::{DefaultBodyLimit, Path as RoutePath, Query, Request, State 
     }, Json, Router
 };
 use model::*;
-use std::sync::{Arc, Mutex, OnceLock};
-use tower::ServiceExt;
+use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{env, fs, io::{Read, Seek, SeekFrom}, path::PathBuf};
@@ -75,54 +76,15 @@ async fn guard(req:Request, next:Next)->Response {
     headers.insert("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'".parse().unwrap());
     res
 }
-struct WebHost {
-    config: PathBuf,
-    data: PathBuf,
-    api: OnceLock<Router>,
-    demo: OnceLock<Router>,
-    initializing: Mutex<()>,
-}
-
-impl WebHost {
-    // The demo has a separate store and a restricted router. Visiting /demo
-    // never binds a project and cannot start any configured model.
-    fn demo_api(&self) -> Result<Router> {
-        if let Some(api) = self.demo.get() { return Ok(api.clone()); }
-        let _guard = self.initializing.lock().unwrap();
-        if let Some(api) = self.demo.get() { return Ok(api.clone()); }
-        let app = App::open_sandbox(self.data.join("offline"))?;
-        let router = Router::new()
-            .route("/api/demo/state", get(state))
-            .route("/api/demo/studio", post(studio::command))
-            .route("/api/demo/studio/{id}/download", get(studio::download))
-            .with_state(app.clone());
-        self.demo.set(router.clone()).map_err(|_| anyhow::anyhow!("体验空间初始化失败"))?;
-        tokio::spawn(engine::scheduler(app));
-        Ok(router)
-    }
-
-    fn initialize(&self, root: Option<&std::path::Path>) -> Result<()> {
-        let _guard = self.initializing.lock().unwrap();
-        ensure!(self.api.get().is_none(), "项目已启动，请刷新打开控制台");
-        let app = startup::open_project(&self.config, self.data.clone(), root)?;
-        if let Err(e) = moltbook::migrate_legacy(&app) { eprintln!("Moltbook 账号迁移待处理：{e:#}"); }
-        members::restore_folders(&app);
-        let router = project_api(app.clone());
-        self.api.set(router).map_err(|_| anyhow::anyhow!("项目已启动"))?;
-        tokio::spawn(engine::scheduler(app));
-        Ok(())
-    }
-}
-
 async fn web_file(name: &str, mime: &'static str) -> Response {
     match tokio::fs::read(std::path::Path::new("web").join(name)).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "找不到网页文件，请完整解压项目包并从 EvoAgent 目录启动。").into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "找不到网页文件，请检查 web 目录并从 EvoAgent 根目录启动。").into_response(),
     }
 }
 
 async fn index(Shared(host): Shared<Arc<WebHost>>) -> Response {
-    web_file(if host.api.get().is_some() { "index.html" } else { "setup.html" }, "text/html; charset=utf-8").await
+    web_file(if host.ready().await { "index.html" } else { "setup.html" }, "text/html; charset=utf-8").await
 }
 async fn assets(RoutePath(name): RoutePath<String>) -> Response {
     let mime = match name.as_str() {
@@ -134,33 +96,6 @@ async fn assets(RoutePath(name): RoutePath<String>) -> Response {
     web_file(&name, mime).await
 }
 
-#[derive(Deserialize)]
-struct BindProject { project_root: String }
-
-async fn setup_suggestions()->Json<Value> {
-    let defaults=defaults::Defaults::load();
-    Json(json!({"projects":defaults.projects}))
-}
-async fn setup(Shared(host): Shared<Arc<WebHost>>, Json(input): Json<BindProject>) -> Reply {
-    let path = input.project_root.trim();
-    let path = path.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(path);
-    let root = PathBuf::from(path);
-    tokio::task::spawn_blocking(move || host.initialize(Some(&root))).await.context("无法启动项目")??;
-    ack()
-}
-
-async fn dispatch(Shared(host): Shared<Arc<WebHost>>, request: Request) -> Response {
-    if request.uri().path().starts_with("/api/demo/") {
-        return match host.demo_api() {
-            Ok(api) => api.oneshot(request).await.unwrap_or_else(|never| match never {}),
-            Err(e) => Fault(e).into_response(),
-        };
-    }
-    match host.api.get() {
-        Some(api) => api.clone().oneshot(request).await.unwrap_or_else(|never| match never {}),
-        None => (StatusCode::CONFLICT, Json(json!({"error":"请先在首页选择要管理的项目目录"}))).into_response(),
-    }
-}
 #[derive(Deserialize)]struct StateQuery {revision:Option<u64>}
 async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
     if q.revision.is_some_and(|n|n==app.state.lock().unwrap().revision) {
@@ -183,6 +118,9 @@ async fn state(Shared(app):Shared<App>, Query(q):Query<StateQuery>)->Response {
         "sandbox":app.sandbox, "available":available, "waiting":room.outbox, "state":public, "defaults":app.defaults.public(&cfg),
         "project":cfg.project_name, "version":env!("CARGO_PKG_VERSION"),
         "root":app.root,
+        "session_dir":(!app.sandbox).then(||app.session_dir()),
+        "config_file":(!app.sandbox).then_some(&app.config_path),
+        "database_file":(!app.sandbox).then(||app.data.join("state.redb")),
         "settings":{
             "policy":policy,
             "endpoint":lead.map(|m|&m.profile.endpoint), "model":lead.map(|m|&m.profile.model),
@@ -346,7 +284,7 @@ fn project_api(app: App) -> Router {
     .route("/api/system", get(system::read))
     .route("/api/room",get(room::get)).route("/api/room/{op}",post(room::command))
     .route("/api/messages", post(send)).route("/api/member", post(members::save)).route("/api/control", post(control))
-    .route("/api/model-test",post(members::probe)).route("/api/settings",post(settings::save))
+    .route("/api/model-test",post(members::probe))
     .route("/api/schedule", post(save_hours))
     .route("/api/moltbook/posts", get(moltbook::posts))
     .route("/api/moltbook/account", get(moltbook::account))
@@ -365,17 +303,18 @@ async fn serve(launch: bool) -> Result<()> {
         .context("端口 47831 已被占用。如果 EvoAgent 已经启动，请打开 http://127.0.0.1:47831/")?;
     let room_listener=if launch{Some(tokio::net::TcpListener::bind("127.0.0.1:47832").await
         .context("端口 47832 已被占用，请先关闭其他 EvoAgent 启动窗口")?)}else{None};
-    let host = Arc::new(WebHost { config, data, api: OnceLock::new(), demo: OnceLock::new(), initializing: Mutex::new(()) });
-    if host.config.try_exists()? || root.is_some() || !launch {
-        host.initialize(root.as_deref())?;
-    }
+    let external = env::var_os("EVO_CONFIG").is_some() && env::var_os("EVO_DATA_DIR").is_some();
+    let host = Arc::new(WebHost::new(startup::Catalog::new(config, data, external)?));
+    host.initialize(root, launch).await?;
     let router = Router::new().route("/", get(index))
         .route("/demo",get(||web_file("index.html","text/html; charset=utf-8"))).route("/assets/{name}", get(assets))
-        .route("/api/setup", post(setup).get(setup_suggestions)).fallback(dispatch)
+        .route("/projects", get(||web_file("setup.html","text/html; charset=utf-8")))
+        .route("/api/setup", post(host::setup).get(host::suggestions))
+        .route("/api/settings",post(host::save)).fallback(host::dispatch)
         .layer(DefaultBodyLimit::max(65536)).layer(middleware::from_fn(guard)).with_state(host);
     println!("EvoAgent  http://127.0.0.1:47831");
     #[cfg(windows)]
-    if launch && env::var_os("EVO_START_BROWSER").is_some() {
+    if launch && env::var_os("EVO_START_BROWSER").is_some_and(|flag| !flag.is_empty()) {
         startup::open_browser();
     }
     if let Some(secondary)=room_listener{

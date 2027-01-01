@@ -140,7 +140,7 @@
             $('im-source').textContent = label(row);
             $('im-info').textContent = '正在读取原图…';
             try {
-                const response = await fetch('/api/images/' + encodeURIComponent(row.id), {headers:{'X-Evo-Request':'1'}});
+                const response = await fetch('/api/images/' + encodeURIComponent(row.id), {headers:projectHeaders()});
                 if (!response.ok) throw Error('无法读取本机图片，请检查原文件。');
                 const blob = await response.blob();
                 if (!current() || ticket !== serial) return;
