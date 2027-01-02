@@ -1,3 +1,30 @@
+# Local settings, sessions and legacy project data
 /config.json
-/target/
 /session/
+/evo-data/
+/logs/
+/worktrees/
+/shared-room.json
+*.redb
+*.redb.*
+*.log
+.env
+.env.*
+!.env.example
+
+# Compiled programs and release archives
+/target/
+/build/
+/dist/
+/release/
+/evoagent
+*.exe
+*.dll
+*.msi
+*.pdb
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
