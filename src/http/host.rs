@@ -1,20 +1,20 @@
 //! A single active project serves both local ports. Readers hold the lease
 //! for the full HTTP request, including asynchronous work and config writes.
+use super::{ack, demo_api, project_api, Fault, Reply};
 use crate::{
-    ack, defaults, engine, members, model::App, moltbook, project_api, settings, startup::Catalog,
-    state, studio, Fault, Reply,
+    defaults, engine, members, moltbook,
+    projects::{settings, App, Catalog},
 };
 use anyhow::{ensure, Context, Result};
 use axum::{
     extract::{Request, State as Shared},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{fs, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 use tokio::{
     sync::{Mutex, OnceCell, OwnedMutexGuard, RwLock},
     task::JoinHandle,
@@ -166,53 +166,23 @@ impl WebHost {
         if stale(active, &headers) {
             return Ok(changed());
         }
-        let app = &active.app;
+        let app = active.app.clone();
         if !app.managed || app.config().project_name == input.project_name {
-            settings::update(app, input)?;
+            tokio::task::spawn_blocking(move || settings::update(&app, input))
+                .await
+                .context("保存项目配置失败")??;
         } else {
             let _permit = active.idle().await?;
-            let (cfg, doc) = settings::prepare(app, input)?;
-            let old = app.data.clone();
-            let root = app.root.clone();
-            let new = members::session::rename_target(app, &cfg.project_name)?;
-            ensure!(
-                !app.state.lock().unwrap().jobs.iter().any(|j| j
-                    .workspace
-                    .as_deref()
-                    .map(std::path::Path::new)
-                    .is_some_and(|p| p.starts_with(&old) && p.join(".git").exists())),
-                "项目还有已登记的 Git 工作树，移动会使其路径失效，请先处理工作树"
-            );
+            let rename =
+                tokio::task::spawn_blocking(move || settings::Rename::prepare(&app, input))
+                    .await
+                    .context("检查会话目录失败")??;
             let token = slot.take().unwrap().close().await;
-            let moved = fs::rename(&old, &new).context("无法移动项目会话目录");
-            let result = moved.and_then(|()| {
-                let saved = (|| -> Result<App> {
-                    let app = Catalog::reopen(&new, &root)?;
-                    members::write_json(&new, "config.json", doc)?;
-                    *app.live.write().unwrap() = Arc::new(cfg);
-                    Ok(app)
-                })();
-                if let Err(e) = &saved {
-                    fs::rename(&new, &old)
-                        .with_context(|| format!("保存失败（{e:#}），还原会话目录也失败"))?;
-                }
-                saved
-            });
-            match result {
-                Ok(app) => {
-                    *slot = Some(Active::start(app, token));
-                    slot.as_ref().unwrap().app.change(|s| {
-                        s.event("已更新项目运行设置");
-                        Ok(())
-                    })?;
-                }
-                Err(e) => {
-                    let app = Catalog::reopen(&old, &root)
-                        .with_context(|| format!("更名失败（{e:#}），原项目无法重新打开"))?;
-                    *slot = Some(Active::start(app, token));
-                    return Err(e);
-                }
-            }
+            let reopened = tokio::task::spawn_blocking(move || rename.execute())
+                .await
+                .context("重命名项目失败")??;
+            *slot = Some(Active::start(reopened.app, token));
+            reopened.saved?;
         }
         Ok(Json(json!({"ok":true})).into_response())
     }
@@ -221,12 +191,11 @@ impl WebHost {
         let router = self
             .demo
             .get_or_try_init(|| async {
-                let app = App::open_sandbox(self.catalog.data.join("offline"))?;
-                let router = Router::new()
-                    .route("/api/demo/state", get(state))
-                    .route("/api/demo/studio", post(studio::command))
-                    .route("/api/demo/studio/{id}/download", get(studio::download))
-                    .with_state(app.clone());
+                let dir = self.catalog.data.join("offline");
+                let app = tokio::task::spawn_blocking(move || App::open_sandbox(dir))
+                    .await
+                    .context("打开演示空间失败")??;
+                let router = demo_api(app.clone());
                 tokio::spawn(engine::scheduler(app, Arc::default()));
                 Ok::<_, anyhow::Error>(router)
             })
@@ -243,13 +212,19 @@ pub struct BindProject {
 
 pub async fn suggestions(Shared(host): Shared<Arc<WebHost>>) -> Reply {
     let active = host.active.read().await;
-    let mut warnings = host.catalog.warnings.clone();
+    let catalog = host.catalog.clone();
+    let (projects, sessions, mut warnings) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let mut warnings = Vec::new();
+        let sessions = catalog.known(&mut warnings)?;
+        Ok((defaults::Defaults::load().projects, sessions, warnings))
+    })
+    .await
+    .context("读取项目列表失败")??;
     if let Some(error) = host.startup_error.read().await.as_ref() {
         warnings.push(error.clone());
     }
-    let sessions = host.catalog.known(&mut warnings)?;
     Ok(Json(json!({
-        "projects":defaults::Defaults::load().projects,
+        "projects":projects,
         "sessions":sessions,
         "current":active.as_ref().map_or("", |a| &a.token),
         "root":active.as_ref().map(|a| &a.app.root),

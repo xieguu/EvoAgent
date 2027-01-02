@@ -140,9 +140,7 @@
             $('im-source').textContent = label(row);
             $('im-info').textContent = '正在读取原图…';
             try {
-                const response = await fetch('/api/images/' + encodeURIComponent(row.id), {headers:projectHeaders()});
-                if (!response.ok) throw Error('无法读取本机图片，请检查原文件。');
-                const blob = await response.blob();
+                const blob = await projectApi.blob('images/' + encodeURIComponent(row.id));
                 if (!current() || ticket !== serial) return;
                 objectURL = URL.createObjectURL(blob);
                 preview.alt = label(row) + ' · ' + row.prompt;

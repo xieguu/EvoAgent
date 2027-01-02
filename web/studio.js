@@ -378,9 +378,8 @@ const renderStudio=(()=>{
     }
 
     async function download(r){
-        const res=await fetch(`${apiRoot}studio/${r.id}/download`,{headers:projectHeaders()});
-        if(!res.ok)throw Error((await res.json()).error||'无法读取交付文件');
-        const url=URL.createObjectURL(await res.blob());
+        const blob=await projectApi.blob('studio/'+r.id+'/download');
+        const url=URL.createObjectURL(blob);
         const a=document.createElement('a');
         a.href=url;a.download=r.artifact;a.click();
         setTimeout(()=>URL.revokeObjectURL(url),60000);

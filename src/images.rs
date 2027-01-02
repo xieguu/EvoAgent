@@ -1,6 +1,6 @@
 //! Interactive, explicitly authorized image requests. The task scheduler and
 //! language-model credentials play no part in image generation.
-use crate::{model::App, Fault, Reply};
+use crate::{projects::App, http::{Fault, Reply}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use axum::{
     extract::{Path as Route, State},

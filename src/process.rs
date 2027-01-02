@@ -153,12 +153,3 @@ impl Tree {
 #[cfg(windows)] impl Drop for Tree {fn drop(&mut self) {unsafe {windows_sys::Win32::Foundation::CloseHandle(self.0);}}}
 #[cfg(not(windows))] pub struct Tree;
 #[cfg(not(windows))] impl Tree {pub fn attach(_:u32)->Result<Self> {Ok(Self)}}
-
-pub async fn git(root:&Path, args:&[&str])->Result<String> {
-    let mut cmd=tokio::process::Command::new("git");
-    let child=cmd.current_dir(root).env_remove("EVO_IMAGE_API_KEY").env_remove("MOLTBOOK_API_KEY").env_remove("BRAVE_SEARCH_API_KEY").env("GIT_TERMINAL_PROMPT", "0").args(args).kill_on_drop(true)
-    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let out=tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output()).await??;
-    ensure!(out.status.success(), "Git: {}", String::from_utf8_lossy(&out.stderr));
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}

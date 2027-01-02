@@ -1,29 +1,30 @@
 //! A project is identified by its canonical working directory. Folder names
 //! are for people, so renames and equal basenames never select another DB.
+mod app;
+mod config;
+pub(crate) mod files;
 mod legacy;
+mod log;
+pub(crate) mod session;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 
-use super::{create_config, new_config, open_project, parse_config};
-use crate::{
-    members::{self, session},
-    model::{App, Config},
-};
+use crate::model::Config;
 use anyhow::{ensure, Context, Result};
+pub(crate) use app::{App, TABLE};
+pub(crate) use config::open_project;
+use config::{create_config, new_config, parse_config};
 use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 
 pub struct Catalog {
     config: PathBuf,
     pub data: PathBuf,
     external: bool,
-    database: OnceLock<PathBuf>,
-    room: Option<PathBuf>,
-    pub warnings: Vec<String>,
 }
 
 fn document(file: &Path) -> Result<Value> {
@@ -42,29 +43,10 @@ impl Catalog {
         let config = std::path::absolute(config)?;
         ensure!(config.file_name().is_some(), "请指定有效的配置文件路径");
         let data = std::path::absolute(data)?;
-        let mut warnings = Vec::new();
-        let mut inspect = |name: &str, result: Result<Option<PathBuf>>| match result {
-            Ok(root) => root,
-            Err(err) => {
-                warnings.push(format!(
-                    "无法识别旧数据 {}，未导入：{err:#}",
-                    data.join(name).display()
-                ));
-                None
-            }
-        };
-        let database = OnceLock::new();
-        if let Some(root) = inspect("state.redb", legacy::database_root(&data)) {
-            let _ = database.set(root);
-        }
-        let room = inspect("shared-room.json", legacy::room_root(&data));
         Ok(Self {
             config,
             data,
             external,
-            database,
-            room,
-            warnings,
         })
     }
 
@@ -79,7 +61,7 @@ impl Catalog {
     }
 
     fn original(&self) -> Result<Option<Config>> {
-        if !legacy::regular(&self.config)? {
+        if !files::regular(&self.config)? {
             return Ok(None);
         }
         parse_config(&fs::read_to_string(&self.config)?, &self.config).map(Some)
@@ -87,7 +69,7 @@ impl Catalog {
 
     pub fn initial(&self) -> Result<Option<PathBuf>> {
         let pointer = self.pointer();
-        if legacy::regular(&pointer)? {
+        if files::regular(&pointer)? {
             session::directory(pointer.parent().unwrap())?;
             let saved = document(&pointer)?;
             return Ok(Some(PathBuf::from(
@@ -100,7 +82,7 @@ impl Catalog {
     pub fn remember(&self, app: &App) -> Result<()> {
         session::current(app)?;
         let pointer = self.pointer();
-        members::write_json(
+        files::write_json(
             pointer.parent().unwrap(),
             pointer.file_name().unwrap().to_str().unwrap(),
             json!({"root":app.root}),
@@ -135,7 +117,9 @@ impl Catalog {
         if let Some(cfg) = original {
             add(&config_root(&cfg), Some(&cfg.project_name), true);
         }
-        for root in self.database.get().into_iter().chain(&self.room) {
+        let legacy = legacy::Sources::inspect(&self.data);
+        warnings.extend_from_slice(&legacy.warnings);
+        for root in legacy.database.as_ref().into_iter().chain(&legacy.room) {
             add(root, None, true);
         }
         Ok(items)
@@ -147,24 +131,21 @@ impl Catalog {
             "请填写已存在的项目目录的完整路径"
         );
         let root = requested.canonicalize()?;
-        let original = self.original();
-        let matching_config = original
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .filter(|cfg| config_root(cfg) == root);
-        let same_db = self.database.get() == Some(&root);
-        let same_room = self.room.as_ref() == Some(&root);
-        // An explicitly paired config/data directory is a user-managed
-        // project. Keep it in place, but never bind a second project to it.
-        if self.external
-            && (matches!(original, Ok(None)) || matching_config.is_some())
-            && (same_db || !self.data.join("state.redb").try_exists()?)
-            && (same_room || !self.data.join("shared-room.json").try_exists()?)
+        // Paired environment overrides take precedence over managed sessions.
+        // Otherwise defer all legacy I/O until we know a new import is needed.
+        let original = std::cell::LazyCell::new(|| self.original());
+        let legacy = std::cell::LazyCell::new(|| legacy::Sources::inspect(&self.data));
+        let external_matches = self.external
+            && original
+                .as_ref()
+                .is_ok_and(|cfg| cfg.as_ref().is_none_or(|cfg| config_root(cfg) == root));
+        if external_matches
+            && (legacy.database.as_ref() == Some(&root)
+                || !self.data.join("state.redb").try_exists()?)
+            && (legacy.room.as_ref() == Some(&root)
+                || !self.data.join("shared-room.json").try_exists()?)
         {
-            let app = open_project(&self.config, self.data.clone(), Some(requested))?;
-            let _ = self.database.set(root);
-            return Ok(app);
+            return open_project(&self.config, self.data.clone(), Some(requested));
         }
 
         let entries = session::entries(&self.config, |message| eprintln!("{message}"))?;
@@ -175,26 +156,40 @@ impl Catalog {
             "多个会话目录指向同一项目，请检查 session 目录"
         );
         if let Some(dir) = existing {
-            if legacy::regular(&dir.join("config.json"))? {
+            if files::regular(&dir.join("config.json"))? {
                 return Self::reopen(dir, &root);
             }
         }
 
-        // An already-managed session is independent of the old config.
         // Never replace an unreadable source with a blank imported project.
-        if let Err(e) = &original {
-            anyhow::bail!("无法导入旧配置，请检查 {}。{e:#}", self.config.display());
-        }
-        if self.database.get().is_none()
+        let matching_config = original
+            .as_ref()
+            .map_err(|e| {
+                anyhow::anyhow!("无法导入旧配置，请检查 {}。{e:#}", self.config.display())
+            })?
+            .as_ref()
+            .is_some_and(|cfg| config_root(cfg) == root);
+        let same_db = legacy.database.as_ref() == Some(&root);
+        let same_room = legacy.room.as_ref() == Some(&root);
+        if legacy.database.is_none()
             && self.data.join("state.redb").try_exists()?
-            && (matching_config.is_some() || same_room)
+            && (matching_config || same_room)
         {
             anyhow::bail!(
                 "无法核对旧数据库，请检查 {}",
                 self.data.join("state.redb").display()
             );
         }
-        let mut doc = if matching_config.is_some() {
+        if legacy.room.is_none()
+            && (matching_config || same_db)
+            && self.data.join("shared-room.json").try_exists()?
+        {
+            anyhow::bail!(
+                "无法核对旧会话，请检查 {}，修复后重试",
+                self.data.join("shared-room.json").display()
+            );
+        }
+        let mut doc = if matching_config {
             document(&self.config)?
         } else {
             serde_json::to_value(new_config(requested)?)?
@@ -218,14 +213,13 @@ impl Catalog {
             }
             name
         };
-        session::prepare(&self.config, &name, &root)?;
-        let dir = session::path(&self.config, &name).canonicalize()?;
         doc["project_name"] = json!(name);
         let cfg: Config = serde_json::from_value(doc.clone())?;
         ensure!(config_root(&cfg) == root, "导入配置与目标项目路径不一致");
-        if !legacy::regular(&dir.join("state.redb"))? {
-            legacy::import(&self.data, &dir, &root, same_db, same_room)?;
-        }
+        session::prepare_with(&self.config, &name, &root, |dir| {
+            legacy::import(&self.data, dir, &root, same_db, same_room)
+        })?;
+        let dir = session::path(&self.config, &name).canonicalize()?;
         let file = dir.join("config.json");
         App::open_session(cfg, dir, || {
             create_config(&file, &serde_json::to_vec_pretty(&doc)?)
@@ -235,14 +229,14 @@ impl Catalog {
     pub fn reopen(dir: &Path, root: &Path) -> Result<App> {
         ensure!(session::owner(dir)? == root, "会话目录与目标项目路径不一致");
         let file = dir.join("config.json");
-        ensure!(legacy::regular(&file)?, "找不到项目配置");
+        ensure!(files::regular(&file)?, "找不到项目配置");
         let cfg = parse_config(&fs::read_to_string(&file)?, &file)?;
         ensure!(
             config_root(&cfg) == root,
             "项目配置与会话目录的绑定路径不一致"
         );
         ensure!(
-            legacy::regular(&dir.join("state.redb"))?,
+            files::regular(&dir.join("state.redb"))?,
             "找不到项目数据库，请检查 {}",
             dir.display()
         );

@@ -1,6 +1,6 @@
 //! Only sample when the local settings pane requests it. Never put samples
 //! in project history, which would force all clients to redraw on every tick.
-use crate::{model::App, Reply};
+use crate::{projects::App, http::Reply};
 use anyhow::Context;
 use axum::{extract::State, Json};
 use serde_json::{json,Value};

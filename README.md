@@ -2,11 +2,18 @@
 
 **在本机运行的多智能体工作台。** 给团队一个目标，检查成员分工和任务依赖，再让多个模型并行处理。你可以在同一个控制台里查看对话、跟踪进度、复核结果，并下载通过验收的文件或补丁。
 
-[下载 v0.12.0 源码 ZIP](https://github.com/xieguu/EvoAgent/archive/refs/tags/v0.12.0.zip) · [版本说明](https://github.com/xieguu/EvoAgent/releases/tag/v0.12.0) · [快速开始](#快速开始) · [项目与数据](#项目与数据)
+[下载 v0.15.0 源码 ZIP](https://github.com/xieguu/EvoAgent/archive/refs/tags/v0.15.0.zip) · [版本说明](https://github.com/xieguu/EvoAgent/releases/tag/v0.15.0) · [快速开始](#快速开始) · [项目与数据](#项目与数据)
+
+## v0.15.0 更新
+
+- **项目和助手文件**。不同路径下的同名项目分别保存。重新打开项目时只补齐缺失的任务记录，内容未变的成员配置保留原修改时间。
+- **旧数据导入**。先检查旧会话和数据库的归属、内容和投递记录，再复制数据。投递状态不明确的旧任务不会自动重发。
+- **控制台**。后台标签页暂停自动刷新，切回时立即同步。旧标签页检测到项目切换后停止提交，方便复制草稿。窄屏下可以完整查看长项目路径。
+- **任务与 Git**。重试编辑任务前检查工作树位置。大型仓库的文件列表和变更预览会标明截断，Git 查询失败会显示原因。下载补丁仍需完整生成。
 
 ## 快速开始
 
-v0.12.0 以源码形式发布。Windows 用户需要先准备好 [Rust 和 Cargo](https://rustup.rs/)。网页资源已包含在仓库中，无需单独构建前端。
+EvoAgent 以源码形式发布。Windows 用户需要先准备好 [Rust 和 Cargo](https://rustup.rs/)。网页资源已包含在仓库中，无需单独构建前端。
 
 1. 下载并完整解压源码，将 EvoAgent 放在要管理的项目目录之外。
 2. 双击根目录的 `Start.bat`。Cargo 会按 `Cargo.lock` 下载缺少的依赖并编译，后续启动会复用编译缓存。
@@ -51,6 +58,8 @@ cargo run --locked -- --launch
 
 点击控制台右上角的 **切换项目**，选择已有项目或输入新路径。重启后会自动打开上次使用的项目。只有当前项目会调度任务，切换前请等待正在运行的任务结束，或在「运行控制」中停止任务。
 
+控制台标签页转到后台时会暂停自动刷新，本机任务继续运行。切回标签页时会立即同步。如果你在另一个标签页切换了项目，旧页面会停止提交数据。点击「查看原页面」可以复制未提交的草稿。
+
 EvoAgent 按完整路径区分项目。两个都叫 `Demo` 的项目会分别使用 `session/Demo/` 和 `session/Demo (2)/`。默认目录结构如下。
 
 ```text
@@ -69,11 +78,39 @@ EvoAgent/
 
 助手文件保存在 EvoAgent 自己的目录里，目标项目下原有的 `@成员名` 文件夹保持不变。可在 **系统设置 → 本机配置** 查看当前项目的配置文件、数据库和助手目录的实际路径。
 
+重新打开项目时，EvoAgent 会补齐缺失的普通任务记录，保留已有记录和未变更的 `member.json`。如果同一成员的新旧目录同时存在且指向不同位置，改名会停止。请先备份这两个目录，核对各自的 `member.json` 和任务记录。
+
 **从旧版升级时**，先关闭旧服务，备份已有的 `session/`、旧版 `config.json` 和数据目录（Windows 默认是 `%LOCALAPPDATA%\EvoAgent`）。首次打开原项目时，程序会核对路径，导入匹配的旧数据并保留原件。若首页列出了旧项目，点击「导入旧项目」即可。
+
+如果导入失败，请按提示处理后回到「打开项目」页重试。
+
+- 提示 `shared-room.json` 或 `state.redb` 损坏时，从备份恢复对应项目的文件。程序会在校验和复制成功后创建新会话目录。
+- 提示「未完成的导入」时，先备份提示中的目录，再把它移到 `session/` 外。核对旧数据后重新打开项目。完成核对前请保留两份文件。
+- 旧 Git 工作树会留在原路径。若重试时提示工作树不属于当前会话，请先保存旧工作树里的修改，再重新投递任务。
 
 `session/` 可能包含凭据和私人任务内容，已在 Git 中忽略。分享源码时请使用 [配置模板](config.example.json)，不要附带本机数据。
 
+## 源码导航
+
+从 [src/main.rs](src/main.rs) 查看命令行入口。正常启动时，[src/startup.rs](src/startup.rs) 读取启动选项、恢复上次的项目，并为两个本机端口装载同一套路由。
+
+| 要修改的功能 | 从哪里开始 |
+| --- | --- |
+| 项目选择、旧数据导入、目录改名 | [projects.rs](src/projects.rs) 管理项目归属，[legacy.rs](src/projects/legacy.rs) 导入旧数据，[session.rs](src/projects/session.rs) 校验路径，[settings.rs](src/projects/settings.rs) 保存配置和移动会话。 |
+| 成员文件与运行数据 | [members.rs](src/members.rs) 处理成员设置和模型测试，[folders.rs](src/members/folders.rs) 管理成员目录和任务记录，[app.rs](src/projects/app.rs) 提交数据库事务，[log.rs](src/projects/log.rs) 读写任务日志。 |
+| 本机接口和项目切换 | [http.rs](src/http.rs) 注册路由，[host.rs](src/http/host.rs) 管理当前项目，[state.rs](src/http/state.rs) 选择返回给控制台的字段。 |
+| 会话与调度 | [room/](src/room/) 处理消息、投递、历史和定时汇报。[engine/](src/engine/) 负责排队、任务执行和独立工作树。[git.rs](src/git.rs) 协调工作树创建。 |
+| 控制台 | [app.js](web/app.js) 负责页面切换，[api.js](web/api.js) 处理项目标识、请求与下载。[models.js](web/models.js)、[room.js](web/room.js) 和 [system.js](web/system.js) 分别维护模型配置、会话和系统监控。 |
+
+添加前端脚本时，在对应的 HTML 页面引入脚本，并在 [assets.rs](src/http/assets.rs) 登记文件名。运行 `cargo test --locked both_pages_load_only_registered_assets` 可检查页面引用的资源能否加载。
+
 ## 常用命令
+
+查看版本号。此命令会打印 `EvoAgent 0.15.0` 并退出，不会打开项目或启动服务。
+
+```sh
+cargo run --locked -- --version
+```
 
 在 PowerShell 中指定项目，并跳过自动打开浏览器的步骤。
 

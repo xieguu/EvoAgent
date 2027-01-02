@@ -1,4 +1,4 @@
-use crate::{model::{clip, App, TABLE}, Reply};
+use crate::{model::clip, projects::{App, TABLE}, http::Reply};
 use anyhow::{bail, ensure, Context, Result};
 use axum::{extract::{Query, State}, Json};
 use reqwest::{RequestBuilder, StatusCode, Url};
@@ -252,7 +252,7 @@ pub async fn posts(State(app): State<App>, Query(q): Query<PostQuery>) -> Reply 
 pub struct ResearchSetting { enabled: bool }
 pub async fn settings(State(app): State<App>, Json(input): Json<ResearchSetting>) -> Reply {
     app.change(|s| { s.moltbook_research = input.enabled; Ok(()) })?;
-    crate::ack()
+    crate::http::ack()
 }
 
 #[cfg(test)]

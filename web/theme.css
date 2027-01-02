@@ -55,9 +55,9 @@ body.setup-page {position:relative;padding-top:70px;padding-bottom:70px;grid-tem
 .setup-page>.theme-toggle {position:absolute;top:18px;right:clamp(16px,3vw,40px)}
 .setup-page .setup-panel {min-width:0}
 @media(max-width:620px) {
-    .topright .theme-toggle {padding:6px;width:34px}
+    .topright .theme-toggle {padding:6px;width:44px;min-height:44px}
     .topright .theme-toggle span {display:none}
-    .bar {gap:6px}
+    .bar {gap:6px;padding-block:4px}
 }
 @media(max-width:460px) {
     .bar .crumb>:not(b) {display:none}

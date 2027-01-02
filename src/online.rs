@@ -1,10 +1,10 @@
 // User-selected, read-only retrieval. Only user input selects a source or URL.
 // The model can request the selected data, never supply a host or local command.
-use crate::model::{clip, now, App, Job};
+use crate::{model::{clip, now, Job}, projects::App};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{io::Write, net::IpAddr, time::Duration};
+use std::{net::IpAddr, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,13 +99,7 @@ impl Source {
     }
 }
 pub fn log(app: &App, id: u64, msg: &str) {
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(app.data.join("logs").join(format!("{id}.jsonl")))
-    {
-        let _ = writeln!(f, "{}", json!({"time":now(),"stream":"tool","text":msg}));
-    }
+    app.log_tool(id, "tool", msg);
 }
 pub fn allowed(app: &App, j: &Job) -> Result<()> {
     let s = app.state.lock().unwrap();

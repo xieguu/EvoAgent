@@ -1,5 +1,5 @@
 //! Bounded text tools. Editing requires a private Git worktree. Project reads are opt-in.
-use crate::model::{App, Job, Usage};
+use crate::{model::{Job, Usage}, projects::App};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::json;
@@ -438,27 +438,9 @@ pub(crate) async fn run(
             .ok()
             .and_then(|v| v["action"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        if let Ok(mut events) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(app.data.join("logs").join(format!("{}.jsonl", job.id)))
-        {
-            let text = format!(
-                "文件工具第 {} 轮 · {} · {}",
-                step + 1,
-                label,
-                if feedback["ok"] == true {
-                    "完成"
-                } else {
-                    "拒绝或失败"
-                }
-            );
-            let _ = writeln!(
-                events,
-                "{}",
-                json!({"time":crate::model::now(),"stream":"curl","text":text})
-            );
-        }
+        let status = if feedback["ok"] == true { "完成" } else { "拒绝或失败" };
+        let text = format!("文件工具第 {} 轮 · {label} · {status}", step + 1);
+        app.log_tool(job.id, "curl", &text);
         messages.as_array_mut().unwrap().extend([
             json!({"role":"assistant","content":reply}),
             json!({"role":"user","content":feedback.to_string()}),

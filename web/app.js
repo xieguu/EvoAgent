@@ -1,7 +1,7 @@
-const demo=document.body.dataset.preview==='yes';
 // The isolated demonstration shares the view code, never the bound project's API or routes.
 const studioSandbox=location.pathname==='/demo';
-const apiRoot=studioSandbox?'/api/demo/':'/api/';
+const projectApi=createApi({sandbox:studioSandbox, onProjectChange:showProjectChange});
+const {request}=projectApi;
 const studioNav=['studio','任务中心','rocket'];
 const pages=studioSandbox?[studioNav]:[studioNav,['overview','项目总览','grid'],['room','会话记录','send'],['flow','节点工作流','flow'],['images','图片工坊','box'],['control','运行控制','control'],['memory','记忆管理','memory'],['logs','运行日志','logs'],['cost','成本统计','cost'],['forum','Moltbook 论坛','compass'],['tests','模型测试','run'],['settings','系统设置','settings']];
 const label={waiting:'等待定时发送',Lead:'API（curl）',Api:'API（curl）',Agy:'agy CLI',Codex:'Codex CLI',Claude:'Claude CLI',ready:'就绪',paused:'已暂停',pausing:'暂停中',stopped:'已停止',queued:'待执行',running:'执行中',done:'已完成',failed:'失败',cancelled:'已终止',interrupted:'已中断',superseded:'已重试',iteration:'项目迭代',research:'信息更新',core:'核心记忆',exploration:'探索记忆'};
@@ -19,18 +19,11 @@ const stageOf=m=>'顺序 '+(m.stage??1);
 const memberInfo=m=>stageOf(m)+' · '+(m.position||'项目成员');
 const orderedTeam=team=>[...team].sort((a,b)=>(a.stage??1)-(b.stage??1));
 const validPage=key=>pages.some(p=>p[0]===key);
-let db=demo?readDemo():null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'studio';
+let db=null,page=validPage(location.hash.slice(1))?location.hash.slice(1):'studio';
 let tab='core',query='',logq='',span=7,draft='',edit=false,toastTimer,refreshing=false,jobOpen=null,lastRender='';
 function notify(s){$('toast').textContent=s;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),3500)}
-let projectToken='',projectChanged=false;
-function projectHeaders(){
-    const headers={'X-Evo-Request':'1'};
-    if(projectToken)headers['X-Evo-Project']=projectToken;
-    return headers;
-}
 function showProjectChange(){
-    if(projectChanged)return;
-    projectChanged=true;
+    syncPolling();
     const dialog=document.createElement('dialog');
     dialog.id='project-changed';
     dialog.innerHTML='<h2>项目已切换</h2><p class="copy">此页面已停止提交数据，未保存的内容仍保留在页面中。</p><a class="primary" href="/">进入当前项目</a> <button class="outline">查看原页面</button>';
@@ -39,56 +32,51 @@ function showProjectChange(){
     $('badge').textContent='项目已切换';
     dialog.showModal();
 }
-async function request(route,p){
-    if(demo)return demoRequest(route,p);
-    if(projectChanged)throw Error('项目已切换，请刷新后操作');
-    const opt={headers:projectHeaders()};if(p){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(p);}
-    const res=await fetch(apiRoot+route,opt);if(res.status===204)return null;let v;try{v=await res.json()}catch{throw Error('本机服务未响应，请检查启动窗口')}
-    if(v.project_changed)showProjectChange();
-    if(res.ok&&!studioSandbox&&route.split('?')[0]==='state')projectToken=res.headers.get('X-Evo-Project');
-    if(!res.ok)throw Error(v.error||'请求失败');return v;
-}
 let refreshId=0;
 async function refresh(force=false){
-    if(projectChanged||(refreshing && !force))return;
+    if(projectApi.changed||(refreshing && !force))return;
     refreshing=true;
     const id=++refreshId;
     try{
-        if(!demo){
-            const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));
-            // A button may force a newer read while the previous poll is still in flight.
-            if(id!==refreshId)return;
-            if(updated){db=updated;applyPolicy(db.settings?.policy);}
-        }
-        // The server advances revision for every saved change. Avoid serializing
-        // the complete job log on each 204 response.
-        const key=(demo?JSON.stringify(db):String(db.state.revision))+quietNow();
+        const updated=await request('state'+(!force&&db?'?revision='+db.state.revision:''));
+        if(id!==refreshId)return;
+        if(updated){db=updated;applyPolicy(db.settings?.policy);}
+        const key=String(db.state.revision)+quietNow();
         if(force||key!==lastRender){lastRender=key;render();}
-        $('badge').textContent=studioSandbox?'离线模拟':demo?'交互演示':'本机已连接';
+        $('badge').textContent=studioSandbox?'离线模拟':'本机已连接';
+        if(document.hidden)return;
         if(['room','settings'].includes(page))await refreshRoom();
         if(jobOpen!==null && $('dialog').open)await updateJobLog(jobOpen);
-    }catch(e){if(!projectChanged&&id===refreshId){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}}
+    }catch(e){if(!projectApi.changed&&id===refreshId){$('badge').textContent='连接中断';if(!db)$('main').textContent=e.message;}}
     finally{if(id===refreshId)refreshing=false;}
 }
 function nav(){
+    const list=$('nav');
     if(studioSandbox){
         document.body.classList.add('studio-sandbox');
         $('page-name').textContent='任务中心';
-        $('nav').innerHTML='<a href="/" class="outline">'+ico('grid')+'返回项目</a>';
+        if(!list.childElementCount)list.innerHTML='<a href="/" class="outline">'+ico('grid')+'返回项目</a>';
         $('side-mode').textContent='独立演示环境';
         $('side-detail').textContent='无须配置密钥';
         return;
     }
-    $('nav').innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'" '+(page===key?'aria-current="page"':'')+'>'+ico(icon)+'<span>'+title+'</span></button>').join('');
-    $('page-name').textContent=pages.find(p=>p[0]===page)[1];
-    $('side-mode').textContent=demo?'本地演示环境':'Windows 本机';
-    $('side-detail').textContent=demo?'演示记录保存在此浏览器':'本机调度器';
-    $('badge').textContent=demo?'交互演示':'本机已连接';
-    if(!demo){
-        $('project-label').textContent=db.project;
-        $('project-label').title=db.root;
-        $('switch-project').hidden=false;
+    if(!list.childElementCount){
+        list.innerHTML=pages.map(([key,title,icon])=>'<button data-page="'+key+'" title="'+title+'">'+ico(icon)+'<span>'+title+'</span></button>').join('');
     }
+    const current=list.querySelector('[aria-current]');
+    if(current?.dataset.page!==page){
+        current?.removeAttribute('aria-current');
+        const selected=list.querySelector('[data-page="'+page+'"]');
+        selected.setAttribute('aria-current','page');
+        selected.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    $('page-name').textContent=pages.find(p=>p[0]===page)[1];
+    $('side-mode').textContent='Windows 本机';
+    $('side-detail').textContent='本机调度器';
+    $('badge').textContent=projectApi.changed?'项目已切换':'本机已连接';
+    $('project-label').textContent=db.project;
+    $('project-label').title=displayPath(db.root);
+    $('switch-project').hidden=false;
 }
 function pageHead(title,sub){return '<div class="pagehead"><h1>'+title+'</h1><p>'+sub+'</p></div>'}
 function head(icon,title,extra=''){return '<div class="panelhead"><h2 class="sectiontitle">'+ico(icon)+title+'</h2>'+extra+'</div>'}
@@ -129,7 +117,13 @@ function tabs(){return '<div class="tabs">'+Object.entries(memNames).map(([key,v
 function memCard(){const entry=db.state.memories.findLast(m=>m.kind===tab);return '<section class="panel">'+head('memory','项目记忆',go('memory','全部'))+tabs()+'<div class="excerpt"><b>'+(entry?esc(entry.source):'暂无记录')+'</b><p>'+esc(entry?entry.text.slice(0,55):'本类记忆将在保存后显示。')+'</p></div></section>'}
 function logsMini(){return '<section class="panel">'+head('logs','最近日志',go('logs','全部'))+'<div class="logmini">'+db.state.events.slice(-4).reverse().map(([t,text])=>'<div class="logrow"><time>'+clock(t)+'</time><span>'+esc(text)+'</span></div>').join('')+(db.state.events.length?'':'<p class="empty">等待第一条运行记录</p>')+'</div></section>'}
 function controlsCard(){const s=db.state;return '<section class="panel">'+head('control','控制中心')+'<div class="controlstack">'+(s.mode==='ready'?btn('pause','primary','暂停派单'):btn('resume','primary','恢复派单'))+btn('stop','stop','停止运行')+go('settings','系统设置')+'<button class="flat" data-export>导出记录</button></div></section>'}
-function overview(){return '<section class="projecthead"><div class="landscape" role="img" aria-label="项目封面"></div><div><h1>'+esc(db.project)+'</h1><p>'+esc(demo?'校园订单与配送协作服务':db.root)+'</p></div>'+indicator()+'</section><div class="overview">'+cyclePanel()+'<div class="stats">'+metrics()+chart()+'</div>'+teamPanel()+composer()+'<div class="lower">'+memCard()+logsMini()+controlsCard()+'</div></div>'}
+function overview(){
+    const header='<section class="projecthead overview-head">'+
+        '<div class="landscape" role="img" aria-label="项目封面"></div>'+
+        '<h1>'+esc(db.project)+'</h1><p>'+esc(displayPath(db.root))+'</p>'+indicator()+'</section>';
+    return header+'<div class="overview">'+cyclePanel()+'<div class="stats">'+metrics()+chart()+'</div>'+
+        teamPanel()+composer()+'<div class="lower">'+memCard()+logsMini()+controlsCard()+'</div></div>';
+}
 function jobStatus(j){return db.waiting?.includes(j.id)?'waiting':j.status}
 function jobList(jobs){return jobs.length?'<div class="joblist">'+jobs.slice().reverse().map(j=>'<button class="listitem" data-job="'+j.id+'"><span><b>'+esc(mention(j.addressed_as))+' · '+esc(j.prompt.slice(0,68))+'</b><small>#'+j.id+' · '+esc(label[j.actor])+' · '+dateTime(j.created)+'</small>'+(j.status==='failed'&&j.error?'<small class="error">'+esc(j.error.slice(0,160))+'</small>':'')+'</span><span class="statusword '+esc(j.status)+'">'+esc(label[jobStatus(j)]||j.status)+'</span></button>').join('')+'</div>':'<p class="empty">暂无任务。通过 @成员名称 投递第一条消息。</p>'}
 function displayKey(kind){return 'evoagent.display.'+(db.root||db.project)+'.'+kind}
@@ -171,14 +165,22 @@ function render(){
     if(page==='images'){if(!$('image-studio'))$('main').innerHTML=imageStudio();return;}
     if(page==='flow'){renderFlow();return;}
     if(page==='room'){
-        if(!$('room-pane')){$('main').innerHTML=roomPage();roomViewKey='';}
+        if(!$('room-pane'))$('main').innerHTML=roomPage();
         paintRoom();return;
     }
     $('main').innerHTML=({overview,control:controlPage,memory:memoryPage,logs:logsPage,cost:costPage,settings:settingsPage,tests:modelTests,forum:forumPage})[page]();
     if(page==='settings')updateSystem();
     if(focusId&&$(focusId)&&!$('dialog').open){const el=$(focusId);el.focus({preventScroll:true});if(sel&&el.type==='text')el.setSelectionRange(sel[0],sel[1]);}
 }
-function navigate(key){if(!validPage(key))return;page=key;history.replaceState(null,'','#'+key);render();if(['room','settings'].includes(key))refreshRoom();window.scrollTo(0,0)}
+function navigate(key){
+    if(!validPage(key))return;
+    page=key;
+    history.replaceState(null,'','#'+key);
+    render();
+    schedulePageUpdates();
+    if(!document.hidden&&['room','settings'].includes(key))refreshRoom();
+    window.scrollTo(0,0);
+}
 function modal(title,html){$('dlgtitle').textContent=title;$('dlgbody').innerHTML=html;if(!$('dialog').open)$('dialog').showModal();}
 function dismiss(){$('dialog').close();jobOpen=null;}
 function formError(e){const x=$('dialog').open&&$('dlg-error');if(x)x.textContent=e.message;else notify(e.message)}
@@ -199,13 +201,13 @@ function liveInfo(j){
     return '<div class="detail">'+settingRow('状态',label[jobStatus(j)])+settingRow('文件权限',run?.demo?'仅演示目录':j.api_read?'仅本次读取项目文本':j.edit?'编辑独立工作树':'未授权写入')+settingRow('请求模型',j.profile?.model||'本机默认')+settingRow('接口返回模型',j.usage?.model||'未报告')+(j.actor==='Api'&&j.extra_calls?settingRow('API 请求数',1+j.extra_calls):'')+(j.delivery?settingRow('会话',historyLabel({...j.delivery,stage:j.stage,edit:j.edit,lookup:j.lookup})):'')+(j.parent?settingRow('上级任务','#'+j.parent):'')+(j.cycle?settingRow('所属周期','#'+j.cycle):'')+settingRow('开始 / 结束',clock(j.started)+' / '+clock(j.ended))+(j.pid?settingRow('宿主进程 PID',j.pid):'')+(j.exit_code!=null?settingRow('退出码',j.exit_code):'')+(j.workspace?settingRow('隔离工作树',j.workspace):'')+settingRow('输入 / 输出 Token',(u.input??'—')+' / '+(u.output??'—'))+settingRow('缓存输入 / 推理 Token',(u.cached??'—')+' / '+(u.reasoning??'—'))+settingRow('已报告费用',u.usd!=null?'$'+u.usd:'待报告')+refsFor(j)+(j.output?'<h3>结果</h3><pre>'+esc(j.output)+'</pre>':'')+(j.changes?'<h3>修改范围</h3><pre>'+esc(j.changes)+'</pre>':'')+(j.error?'<h3>失败原因</h3><pre>'+esc(j.error)+'</pre>':'')+actions+'</div>';
 }
 async function updateJobLog(id){const j=db.state.jobs.find(j=>j.id===id);if(!j||!$('job-live'))return;$('job-live').innerHTML=liveInfo(j);try{
-    const lines=demo?(j.output?[j.output]:[]):(await request('log/'+id)).events.slice(-22).map(v=>clock(v.time)+' '+v.stream+' · '+v.text);
+    const lines=(await request('log/'+id)).events.slice(-22).map(v=>clock(v.time)+' '+v.stream+' · '+v.text);
     if(jobOpen===id&&$('job-log'))$('job-log').textContent=lines.join('\n')||'暂无执行事件';
 }catch(e){if(jobOpen===id&&$('job-log'))$('job-log').textContent=e.message}}
 async function action(name,id){await request('control',{action:name,id});await refresh(true);notify(actLabels[name]+' · 已记录')}
 function fillMention(id){const m=getMember(id);if(!m)return;if(!['overview','control'].includes(page))navigate('control');
     draft=mention(m.name)+' '+draft.replace(/^@(?:\{[^}]*\}|[^\s{}]+)\s*/u,'');const input=$('message');input.value=draft;input.focus();input.setSelectionRange(draft.length,draft.length);}
-function exportData(){const blob=new Blob([JSON.stringify(db,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=demo?'EvoAgent-demo.json':'EvoAgent-records.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+function exportData(){const blob=new Blob([JSON.stringify(db,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='EvoAgent-records.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 document.addEventListener('click',async ev=>{
     const b=ev.target.closest('button');if(!b)return;
     try{
@@ -236,7 +238,7 @@ document.addEventListener('click',async ev=>{
         }
         if(b.hasAttribute('data-room-settings')){roomSettings();return}
         if(b.hasAttribute('data-room-report')){b.disabled=true;try{await roomCommand('report',{});notify('进度快照已发布');}finally{b.disabled=false}return}
-        if(b.hasAttribute('data-room-older')){roomLimit+=60;await refreshRoom();return}
+        if(b.hasAttribute('data-room-older')){roomLimit+=60;if(roomRequest)await roomRequest;await refreshRoom();return}
         if(b.hasAttribute('data-config')){configDialog();return}
         if(b.hasAttribute('data-import-command')){importCommand();return}
         if(b.dataset.probe){b.disabled=true;try{await startProbe(b.dataset.probe)}finally{b.disabled=false}return}
@@ -255,7 +257,7 @@ document.addEventListener('click',async ev=>{
         if(b.hasAttribute('data-export')){exportData();return}
         if(b.dataset.confirm){const act=b.dataset.confirm;dismiss();await action(act);return}
         if(b.dataset.action){const act=b.dataset.action;
-            if(['stop','end_cycle','auto_on'].includes(act)){const desc={stop:'终止执行中的任务，保留队列、输出和检查点。',end_cycle:'关闭当前周期并暂停调度，已生成的工作树和记录将保留。',auto_on:demo?'开始演示双周期切换，预览按 12 秒推进一轮。':'启动持续调度；统筹请求和执行成员可能产生实际用量。'}[act];
+            if(['stop','end_cycle','auto_on'].includes(act)){const desc={stop:'终止执行中的任务，保留队列、输出和检查点。',end_cycle:'关闭当前周期并暂停调度，已生成的工作树和记录将保留。',auto_on:'启动持续调度会调用统筹和执行成员，可能产生实际用量。'}[act];
                 modal(actLabels[act],'<p class="modalcopy">'+desc+'</p><div class="modal-actions"><button class="primary" data-confirm="'+act+'">确认'+actLabels[act]+'</button></div>');}
             else await action(act);
         }
@@ -321,6 +323,24 @@ document.addEventListener('submit',async e=>{
 });
 $('close').innerHTML=ico('close');$('dialog').addEventListener('close',()=>{jobOpen=null});document.querySelector('[data-icon="grid"]').innerHTML=ico('grid');
 window.addEventListener('hashchange',()=>{const p=location.hash.slice(1);if(validPage(p)&&page!==p)navigate(p)});
-refresh(true);setInterval(()=>{if(demo)demoTick();refresh();},1200);
+let stateTimer,pageTimer;
+function schedulePageUpdates(){
+    clearInterval(pageTimer);
+    if(document.hidden||projectApi.changed)return;
+    if(page==='room')pageTimer=setInterval(showCountdown,1000);
+    if(page==='settings')pageTimer=setInterval(()=>updateSystem(true),3000);
+}
+function syncPolling(){
+    clearInterval(stateTimer);
+    schedulePageUpdates();
+    if(document.hidden||projectApi.changed)return;
+    // A revision check on resume keeps untouched forms and drafts in place.
+    refresh();
+    stateTimer=setInterval(refresh,1200);
+    if(page==='room')showCountdown();
+    if(page==='settings')updateSystem(true);
+}
+document.addEventListener('visibilitychange',syncPolling);
+syncPolling();
 
 document.addEventListener('input',e=>{if(e.target.id==='call-endpoint')showEndpoint();});

@@ -27,8 +27,8 @@ fn ready(app: &App, m: &Member) -> bool {
         || app.defaults.key(&cfg, &p.endpoint).is_some()
 }
 
-pub fn available(app: &App, s: &State) -> Vec<String> {
-    s.team
+pub fn available(app: &App, team: &[Member]) -> Vec<String> {
+    team
         .iter()
         .filter(|m| ready(app, m))
         .map(|m| m.id.clone())
@@ -73,7 +73,7 @@ impl Run {
         let ids = if p.demo {
             vec!["agy".into(), "codex".into(), "claude".into()]
         } else {
-            available(app, s)
+            available(app, &s.team)
         };
         ensure!(
             !ids.is_empty(),

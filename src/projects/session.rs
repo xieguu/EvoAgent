@@ -1,5 +1,8 @@
-//! Member exports belong to the EvoAgent instance, never to its working project.
-use super::{is_link, write_json, App};
+//! Session ownership and path checks for project data and member exports.
+use super::{
+    files::{is_link, write_json},
+    App,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::fs;
@@ -120,6 +123,17 @@ pub(crate) fn entries(
 }
 
 pub(crate) fn prepare(config: &Path, name: &str, target: &Path) -> Result<()> {
+    prepare_with(config, name, target, |_| Ok(()))
+}
+
+// Publish new sessions only after all requested legacy data has been
+// validated and copied. Never replace an existing member export directory.
+pub(super) fn prepare_with(
+    config: &Path,
+    name: &str,
+    target: &Path,
+    initialize: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     validate_name(name)?;
     let home = config
         .parent()
@@ -135,10 +149,14 @@ pub(crate) fn prepare(config: &Path, name: &str, target: &Path) -> Result<()> {
     }
     check_base(&base, target)?;
     let dir = base.join(name);
-    if !dir.try_exists()? {
+    if dir.try_exists()? {
+        check_owner(&dir, target)?;
+        initialize(&dir)?;
+    } else {
         let stage = tempfile::Builder::new()
             .prefix(".evo-session-")
             .tempdir_in(&base)?;
+        initialize(stage.path())?;
         write_json(
             stage.path(),
             MARKER,

@@ -2,7 +2,7 @@
 //! scheduler. Job completion and queuing successors are one redb transaction.
 mod execution;
 mod plan;
-use crate::{engine::Outcome, integration, model::*, simulator, Fault, Reply};
+use crate::{engine::Outcome, integration, model::*, projects::{App, TABLE}, simulator, http::{Fault, Reply}};
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
     extract::{Path as Route, State as Shared},

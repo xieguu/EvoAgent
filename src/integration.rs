@@ -1,178 +1,15 @@
 //! Candidate assembly for Studio. All writes stay in detached worktrees and
 //! adjacent run artifacts. In particular we never stage the user's main tree.
+use crate::git::{git_path, short, Git, Worktree, LIMIT};
 use anyhow::{ensure, Context, Result};
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
     path::{Component, Path, PathBuf},
-    process::{Output, Stdio},
-    time::Duration,
 };
-use tokio::io::{AsyncRead, AsyncReadExt};
-
-const LIMIT: usize = 8 * 1024 * 1024;
-
-fn short(bytes: &[u8], n: usize) -> String {
-    if bytes.len() <= n {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
-    format!("{}\n…（已截断）", String::from_utf8_lossy(&bytes[..n]))
-}
-
-fn git_path(path: &Path) -> Result<&str> {
-    let s = path.to_str().context("Git 路径需要有效的 Unicode 字符")?;
-    #[cfg(windows)]
-    let s = s
-        .strip_prefix(r"\\?\")
-        .filter(|t| t.as_bytes().get(1) == Some(&b':'))
-        .unwrap_or(s);
-    Ok(s)
-}
 
 fn valid_oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-async fn bounded(reader: impl AsyncRead + Unpin, max: usize) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader
-        .take((max + 1) as u64)
-        .read_to_end(&mut bytes)
-        .await?;
-    ensure!(bytes.len() <= max, "Git 输出过大，单个补丁上限为 8 MiB");
-    Ok(bytes)
-}
-
-struct Git<'a> {
-    dir: &'a Path,
-    index: Option<&'a Path>,
-}
-
-impl<'a> Git<'a> {
-    fn new(dir: &'a Path) -> Self {
-        Self { dir, index: None }
-    }
-
-    async fn run(&self, args: &[&str]) -> Result<Output> {
-        // An inherited GIT_DIR / GIT_INDEX_FILE must never redirect a write.
-        let dir = self.dir.canonicalize()?;
-        let path = env::var_os("PATH").unwrap_or_default();
-        let dirs: Vec<_> = env::split_paths(&path)
-            .filter(|d| d.is_absolute() && !d.starts_with(&dir))
-            .collect();
-        let name = format!("git{}", env::consts::EXE_SUFFIX);
-        let exe = dirs
-            .iter()
-            .map(|d| d.join(&name))
-            .find(|f| f.is_file() && f.canonicalize().is_ok_and(|p| !p.starts_with(&dir)))
-            .context("请先安装 Git，并将其加入 PATH")?;
-        let mut cmd = tokio::process::Command::new(exe);
-        cmd.current_dir(self.dir)
-            .kill_on_drop(true)
-            .env_clear()
-            .env("PATH", env::join_paths(dirs)?);
-        for key in [
-            "SystemRoot",
-            "USERPROFILE",
-            "HOME",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "WINDIR",
-            "COMSPEC",
-        ] {
-            if let Some(value) = env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        cmd.env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .env("GIT_NO_REPLACE_OBJECTS", "1")
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.quotePath=false",
-                "-c",
-                "submodule.recurse=false",
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "color.ui=false",
-            ]);
-        if let Some(index) = self.index {
-            cmd.env("GIT_INDEX_FILE", git_path(index)?);
-        }
-        let mut child = cmd
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("无法启动 Git，请检查 Git 安装及 PATH")?;
-        let stdout = child.stdout.take().context("Git 标准输出不可用")?;
-        let stderr = child.stderr.take().context("Git 错误输出不可用")?;
-        tokio::time::timeout(Duration::from_secs(30), async {
-            let (status, stdout, stderr) = tokio::try_join!(
-                async { Ok::<_, anyhow::Error>(child.wait().await?) },
-                bounded(stdout, LIMIT),
-                bounded(stderr, 128 * 1024)
-            )?;
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        })
-        .await
-        .context("Git 操作超过 30 秒")?
-    }
-
-    async fn checked(&self, args: &[&str]) -> Result<Vec<u8>> {
-        let out = self.run(args).await?;
-        ensure!(
-            out.status.success(),
-            "git {} 失败：{}{}",
-            args[0],
-            short(&out.stderr, 1500),
-            short(&out.stdout, 500)
-        );
-        Ok(out.stdout)
-    }
-
-    async fn value(&self, args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8(self.checked(args).await?)?
-            .trim_end_matches(['\r', '\n'])
-            .to_string())
-    }
-
-    async fn guard(&self) -> Result<()> {
-        let top = self
-            .value(&["rev-parse", "--show-toplevel"])
-            .await
-            .context("请使用已有提交的 Git 项目")?;
-        ensure!(
-            Path::new(&top).canonicalize()? == self.dir.canonicalize()?,
-            "请选择 Git 仓库的顶层目录"
-        );
-        let config = self
-            .run(&[
-                "config",
-                "--name-only",
-                "--get-regexp",
-                r"^(filter\..*\.(smudge|clean|process)|merge\..*\.driver)$",
-            ])
-            .await?;
-        ensure!(
-            config.status.code() == Some(1),
-            "项目配置了外部文件过滤器或合并驱动，请手工处理"
-        );
-        Ok(())
-    }
 }
 
 pub async fn baseline(root: &Path) -> Result<String> {
@@ -239,8 +76,7 @@ pub async fn checkout(root: &Path, dest: &Path, base: &str, inputs: &[PathBuf]) 
         !tree.try_exists()? && !meta.try_exists()?,
         "工作树已存在，请发起新的运行"
     );
-    repo.checked(&["worktree", "add", "--detach", git_path(&tree)?, base])
-        .await?;
+    repo.add_worktree(&tree, Worktree::Detached(base)).await?;
     let git = Git::new(&tree);
     for input in inputs {
         let m = fs::symlink_metadata(input).context("缺少前序补丁")?;
@@ -428,10 +264,7 @@ async fn export(
     // without altering what the worker or reviewer has staged.
     let tmp = tempfile::tempdir_in(tree.parent().context("工作树路径无效")?)?;
     let index = tmp.path().join("index");
-    let scratch = Git {
-        dir: &tree,
-        index: Some(&index),
-    };
+    let scratch = Git::new(&tree).with_index(&index);
     let staged = git.value(&["write-tree"]).await?;
     scratch.checked(&["read-tree", &staged]).await?;
     let mut paths = scratch
@@ -580,6 +413,27 @@ mod tests {
         git.checked(&["commit", "-qm", "base"]).await?;
         let base = baseline(&main).await?;
         Ok((data, main, base))
+    }
+
+    #[tokio::test]
+    async fn tasks_and_studio_register_independent_worktrees_on_one_repo() -> Result<()> {
+        let (data, main, base) = fixture().await?;
+        let direct = data.path().join("task-1");
+        let a = data.path().join("工作树 A");
+        let b = data.path().join("工作树 B");
+        let repo = Git::new(&main);
+        tokio::try_join!(
+            repo.add_worktree(&direct, Worktree::Branch("evo/task-1")),
+            checkout(&main, &a, &base, &[]),
+            checkout(&main, &b, &base, &[]),
+        )?;
+        for (tree, branch) in [(&direct, "evo/task-1"), (&a, ""), (&b, "")] {
+            let git = Git::new(tree);
+            assert_eq!(git.value(&["rev-parse", "HEAD"]).await?, base);
+            assert_eq!(git.value(&["branch", "--show-current"]).await?, branch);
+        }
+        assert!(repo.value(&["status", "--porcelain"]).await?.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

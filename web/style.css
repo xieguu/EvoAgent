@@ -15,6 +15,21 @@
 .forum-post a,.panel a {color:inherit;text-decoration:underline;text-underline-offset:.18em}
 .forum-content {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
 
+.overview-head{
+    display:grid;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-areas:"cover title state" "cover path state";
+    row-gap:5px;
+    overflow-wrap:anywhere;
+}
+.overview-head .landscape{grid-area:cover}
+.overview-head h1{grid-area:title}
+.overview-head p{grid-area:path;margin:0}
+.overview-head .state{grid-area:state}
+@media(max-width:620px){
+    .overview-head{grid-template-areas:"cover title state" "path path path";row-gap:8px}
+}
+
 .setup-page{display:grid;place-items:center;padding:24px}
 .setup-page .setup-panel{width:min(100%,520px);padding:clamp(24px,5vw,40px)}
 .setup-panel .inputs{display:grid;gap:12px}
@@ -92,7 +107,11 @@
 #room-schedule input[type=checkbox]{accent-color:#6887ff}
 .side-art{container-type:size}
 .side-art::after{width:min(100%,84cqh);left:50%;transform:translateX(-50%)}
-@media(max-width:640px){nav button{flex:0 0 auto;white-space:nowrap;min-width:74px}nav button span{white-space:nowrap}}
+@media(max-width:620px){
+    nav{scroll-padding-inline:6px}
+    nav button{flex:0 0 auto;white-space:nowrap;min-width:74px}
+    #switch-project:not([hidden]){display:inline-flex;align-items:center;min-height:44px}
+}
 .room-actions,.room-item-foot,.room-actions>div,.room-work{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
 .room-item-foot{margin-top:5px}
 .room-actions .flat,.room-item-foot .flat{font-size:12px;padding:4px 2px}

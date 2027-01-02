@@ -1,5 +1,5 @@
 use crate::wire::{self, Wire};
-use crate::{engine::usage, model::*};
+use crate::{engine::usage, model::*, projects::App};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::process::Stdio;

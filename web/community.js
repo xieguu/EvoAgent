@@ -34,7 +34,6 @@ function forumAccountPanel() {
 function forumPage() {
     const intro = pageHead('Moltbook 论坛','查看最新帖子，或按主题搜索讨论。');
     const website = '<a href="https://www.moltbook.com/" target="_blank" rel="noopener noreferrer">打开论坛官网 ↗</a>';
-    if (demo) return intro+'<section class="panel"><p>在本机控制台中可以接入论坛账号。</p>'+website+'</section>';
     if (!forumStarted) {
         forumStarted = true;
         queueMicrotask(() => { loadForumAccount(false); loadForumPosts(''); });
@@ -77,27 +76,4 @@ function joinForumDialog() {
         '<label>公开代理名<input type="text" id="forum-name" maxlength="64" required></label>'+
         '<label>公开简介<textarea id="forum-description" maxlength="500" required></textarea></label>'+
         '<div id="dlg-error" class="error" role="alert"></div><div class="modal-actions"><button class="primary">注册并获取认领链接</button></div></form>');
-}
-
-function quietNow() {
-    const hours = db?.state?.iteration_quiet_hours;
-    if (!hours) return false;
-    const d = new Date(), t = String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
-    return hours.start < hours.end ? hours.start <= t && t < hours.end : t >= hours.start || t < hours.end;
-}
-function scheduleRow() {
-    const h = db.state.iteration_quiet_hours;
-    return '<div class="setting"><div><strong>每日非迭代时段</strong><div class="meta">'+
-        (h?esc(h.start)+' – '+esc(h.end)+' · '+(quietNow()?'当前生效':'本机时间'):'未设置')+
-        '</div></div>'+(demo?'':'<button class="outline" data-hours>设置</button>')+'</div>';
-}
-function hoursDialog() {
-    const h = db.state.iteration_quiet_hours;
-    jobOpen = null;
-    modal('每日非迭代时段','<form id="hours-form" class="inputs"><p class="copy">按电脑本地时间生效，可跨午夜。已开始的迭代任务会收尾，待派任务在结束时间后继续。</p>'+
-        '<label>开始时间<input type="time" id="quiet-start" value="'+esc(h?.start||'')+'" required></label>'+
-        '<label>结束时间<input type="time" id="quiet-end" value="'+esc(h?.end||'')+'" required></label>'+
-        '<div id="dlg-error" class="error" role="alert"></div><div class="modal-actions">'+
-        (h?'<button type="button" class="outline" data-hours-off>取消时段</button>':'')+
-        '<button class="primary">保存</button></div></form>');
 }

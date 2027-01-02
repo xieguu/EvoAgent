@@ -1,9 +1,9 @@
+const setupApi = createApi();
 const form = document.getElementById('setup-form');
 const input = document.getElementById('project-root');
 const submit = form.querySelector('button');
 const error = document.getElementById('setup-error');
 const list = document.getElementById('project-list');
-const displayPath = path => path.replace(/^\\\\\?\\UNC\\/i,'\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i,'');
 let current = '';
 let activeRoot = null;
 
@@ -15,12 +15,7 @@ async function openProject(path, button) {
     buttons.forEach(b => b.disabled = true);
     button.textContent = '正在打开…';
     try {
-        const response = await fetch('/api/setup', {
-            method: 'POST',
-            headers: {'X-Evo-Request': '1', 'Content-Type': 'application/json'},
-            body: JSON.stringify({project_root: path, current}),
-        });
-        if (!response.ok) throw new Error((await response.json()).error || '打开项目失败');
+        await setupApi.request('setup', {project_root: path, current});
         location.replace('/');
     } catch (e) {
         error.textContent = e.message;
@@ -63,9 +58,7 @@ function addProject({name, root, legacy}) {
 }
 
 async function loadProjects() {
-    const response = await fetch('/api/setup', {headers:{'X-Evo-Request':'1'}});
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || '无法读取项目列表');
+    const data = await setupApi.request('setup');
     const {projects = [], sessions = [], warnings = []} = data;
     current = data.current || '';
     activeRoot = data.root;
